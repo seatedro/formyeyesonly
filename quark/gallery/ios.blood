@@ -1,0 +1,24 @@
+/// The four functions `BloodViewController` calls.
+namespace gallery
+
+priv const APP: std.hot.BoxKey<quark.app.IosApp<Gallery, Msg>> = std.hot.box_key<quark.app.IosApp<Gallery, Msg>>()
+
+@export("blood_ios_open")
+pub fn ios_open(_snapshot: Option<std.ffi.Ptr<u8>>, _len: u64) -> u64 {
+    std.hot.box_new(quark.app.IosApp.new<Gallery, Msg>(Gallery {}, .Some(.Open(0))))
+}
+
+@export("blood_ios_close")
+pub fn ios_close(handle: u64) -> bool { std.hot.try_box_drop<quark.app.IosApp<Gallery, Msg>>(handle) }
+
+@export("blood_ios_event")
+pub fn ios_event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now: u64, _reduce_motion: bool, text: [u8]) -> u32 {
+    provide { ui.WindowHost, quark.app.IosHost, Engine, EngineSource } {
+        std.hot.with_box_mut<quark.app.IosApp<Gallery, Msg>, u32>(handle, { mut app =>
+            app.event(handle, ui.engine.HostEvent { kind, mods, a, b, t_ns: now }, text)
+        })
+    }
+}
+
+@export("blood_ios_snapshot")
+pub fn ios_snapshot(_handle: u64, _out: Option<std.ffi.MutPtr<u8>>, _cap: u64) -> u64 { 0 }

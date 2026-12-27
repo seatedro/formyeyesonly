@@ -81,6 +81,23 @@ pub fn find_test_id<A>(root: AnyElement<A>, id: str) -> ui.Id {
 
 pub fn find_id<A>(root: AnyElement<A>, id: str) -> ui.Id { find_in(root, ui.Id.root(), 0, { e => name_of(e, 0) == id }) }
 
+/// The id of the text input whose `ui` identity is `id`.
+pub fn text_input_name<A>(root: AnyElement<A>, id: ui.Id) -> Option<str> {
+    if id.is_none() { .None } else { text_input_in(root, ui.Id.root(), 0, id) }
+}
+
+priv fn text_input_in<A>(e: AnyElement<A>, parent: ui.Id, position: u64, id: ui.Id) -> Option<str> {
+    match e {
+        .TextInput(t) => if parent.child(t.id) == id { return .Some(t.id.clone()) }
+        .Div(d) => {
+            let here = parent.child(name_of(e, position))
+            for i in 0..d.children.len() { if text_input_in(d.children[i], here, i, id) is .Some(name) { return .Some(name.clone()) } }
+        }
+        _ => {}
+    }
+    .None
+}
+
 /// Calls `f` with each list's identity, name and window.
 pub fn each_list<A>(root: AnyElement<A>, f: (ui.Id, str, ListWindow) -> ()) { each_list_in(root, ui.Id.root(), 0, f) }
 

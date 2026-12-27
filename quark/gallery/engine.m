@@ -48,7 +48,7 @@ uint64_t gallery_engine_render(uint32_t photo, float stops) {
         [pass setComputePipelineState:develop];
         [pass setTexture:out atIndex:0];
         [pass setBytes:&in length:sizeof in atIndex:0];
-        [pass dispatchThreads:MTLSizeMake(Width, Height, 1) threadsPerThreadgroup:MTLSizeMake(32, 8, 1)];
+        [pass dispatchThreadgroups:MTLSizeMake(Width / 32, Height / 8, 1) threadsPerThreadgroup:MTLSizeMake(32, 8, 1)];
         [pass endEncoding];
         [work commit];
         [work waitUntilCompleted];
