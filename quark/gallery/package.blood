@@ -1,0 +1,16 @@
+/// A photo picker with one edit control, written once and run in a macOS window and on iOS.
+Package {
+    name: "gallery"
+    entry: "gallery.main"
+    caps: [.Env, .Stdio]
+    deps: [
+        Dep { name: "quark" }
+        Dep { name: "quark.ui" }
+        Dep { name: "quark.app", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["gallery_engine_*", "blood_ios_*"]
+        macos: Link { c_sources: ["engine.m"], c_flags: ["-fobjc-arc"], frameworks: ["Foundation", "Metal"] }
+    } }
+}

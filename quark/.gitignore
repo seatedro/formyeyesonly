@@ -1,3 +1,5 @@
 .blood/
 /build/
-/counter/counter
+/gallery/gallery
+/ios/build/
+/ios/*.xcodeproj/

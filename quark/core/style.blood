@@ -1,6 +1,7 @@
 /// Style as plain data: what layout and paint read from an element.
 namespace quark
 
+@derive(Copy, Eq) pub enum FontWeight { Normal, Medium, Semibold, Bold }
 @derive(Copy, Eq) pub enum FlexDirection { Row, Column }
 @derive(Copy, Eq) pub enum AlignItems { Stretch, Start, Center, End }
 @derive(Copy, Eq) pub enum JustifyContent { Start, Center, End, SpaceBetween }
@@ -46,7 +47,6 @@ pub struct ElementStyle {
     pub border_width: f32 = 0.0
     pub corner_radius: f32 = 0.0
     pub opacity: f32 = 1.0
-    pub z_index: i32 = 0
     /// Text color handed down to descendants.
     pub text_color: Option<Color> = .None
 }

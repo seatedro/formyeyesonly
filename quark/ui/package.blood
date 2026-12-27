@@ -1,7 +1,10 @@
-/// Quark's element tree: elements, builders, flex layout, theme, and one frame's layout and paint.
+/// Quark's elements, their builders and the default theme, declared to Blood's `ui`.
 Package {
     name: "quark.ui"
     caps: []
-    test_caps: []
-    deps: [Dep { name: "quark" }]
+    deps: [
+        Dep { name: "quark" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
 }

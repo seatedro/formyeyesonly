@@ -47,6 +47,8 @@ pub struct ThemeColors {
 pub struct Theme {
     pub colors: ThemeColors
     pub ui_font_size: f32 = 13.0
+    /// Height of a text field.
+    pub control_height: f32 = 28.0
 }
 
 pub fn Theme.default_dark() -> Theme {
@@ -65,3 +67,6 @@ pub fn Theme.default_dark() -> Theme {
         }
     }
 }
+
+/// The same colours with type and controls sized for a finger.
+pub fn Theme.touch(t: Theme) -> Theme { Theme { ui_font_size: 17.0, control_height: 44.0, ..t } }

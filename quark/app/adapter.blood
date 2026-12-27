@@ -1,95 +1,132 @@
-/// Runs a `UiApp` in one window, whatever that window is: `run_ui` drives it from AppKit events and
-/// `UiTestHarness` from a test.
+/// Runs a `UiApp` over Blood's `ui`. The element tree is kept between updates: `ui` declares it again
+/// to answer each input, and `view` runs only when the state, the size or a list's window changed.
 namespace quark.app
 
-/// An app is its state: `view` builds the element tree for a frame, and `update` handles the actions
-/// its elements emit.
+/// An app is its state: `view` builds the element tree, and `update` handles the actions its elements
+/// emit.
 pub trait UiApp<A> {
     fn view(app: Self, cx: quark.app.ViewContext) -> quark.ui.AnyElement<A>
     fn update(mut app: Self, move action: A, mut cx: quark.app.UiContext)
 }
 
+/// Where a scrolling list stands.
+priv struct ListPlace {
+    id: str
+    offset: f32
+    height: f32
+    row_height: f32
+    first: u64
+}
+
 /// What a view can read about the frame it builds.
-@derive(Copy)
 pub struct ViewContext {
     pub theme: quark.ui.Theme
     pub width: f32
     pub height: f32
+    priv lists: Vec<ListPlace>
 }
 
 pub fn ViewContext.size(cx: ViewContext) -> (f32, f32) { (cx.width, cx.height) }
 
+/// Rows move into and out of a window this many at a time, with as many spare on either side.
+priv const LIST_STEP: u64 = 4
+
+priv fn first_row(offset: f32, row_height: f32) -> u64 {
+    if !(offset > 0.0) || !(row_height > 0.0) { return 0 }
+    let step = (offset / row_height).to_u64() / LIST_STEP
+    if step == 0 { 0 } else { (step - 1) * LIST_STEP }
+}
+
+/// The rows of the list `id` to build, for a list of `count` rows `row_height` tall.
+pub fn ViewContext.window(cx: ViewContext, id: str, count: u64, row_height: f32) -> quark.ui.ListWindow {
+    let first: u64 = 0
+    let height = cx.height
+    for l in cx.lists { if l.id == id { first = first_row(l.offset, row_height); height = l.height } }
+    let shown = std.f32.ceil(height / row_height).to_u64() + 3 * LIST_STEP
+    let start = std.num.min(first, count)
+    quark.ui.ListWindow { first: start, end: std.num.min(start + shown, count), count, row_height }
+}
+
 /// What an update can ask of the window.
-pub struct UiContext { priv quit: bool = false }
+pub struct UiContext {
+    priv quit: bool = false
+    priv draws: Vec<SurfaceDraw> = []
+}
 
 pub fn UiContext.quit(mut cx: UiContext) { cx.quit = true }
 
+/// Asks `SurfaceSource` for a new image in `surface(slot, ..)`. Only the last request for a slot is
+/// drawn, once, before the next frame.
+pub fn UiContext.draw_surface(mut cx: UiContext, slot: u32, move params: Vec<f32>) { cx.draws.push(SurfaceDraw { slot, params }) }
+
+pub struct SurfaceDraw {
+    pub slot: u32
+    pub params: Vec<f32>
+}
+
+/// The code outside the app that renders its surfaces, such as a photo engine.
+pub service SurfaceSource {
+    /// Renders slot `slot` for `params` and returns an `id<MTLTexture>`, or 0 to keep the last one. It
+    /// must be finished, readable by shaders, and made by the system's default Metal device. The
+    /// window keeps a reference until the slot gets another.
+    fn render(slot: u32, params: [f32]) -> u64
+}
+
 pub struct UiAdapter<U, A> {
     pub app: U
-    pub frame: quark.ui.Frame<A>
-    priv theme: quark.ui.Theme
-    priv width: f32
-    priv height: f32
-    priv scale: f32
-    priv pointer: Option<(f32, f32)>
-    priv redraw: bool
-    priv quit: bool
+    pub root: quark.ui.AnyElement<A>
+    pub cx: ViewContext
+    /// Surfaces to draw before the next frame.
+    pub draws: Vec<SurfaceDraw>
+    pub views: u64
 }
 
-pub fn UiAdapter.new<U, A>(move app: U, width: f32, height: f32) -> UiAdapter<U, A> {
-    UiAdapter {
-        app, frame: quark.ui.Frame.new<A>(), theme: quark.ui.Theme.default_dark()
-        width, height, scale: 1.0, pointer: .None, redraw: true, quit: false
-    }
+pub fn UiAdapter.new<U: UiApp<A>, A>(move app: U, theme: quark.ui.Theme, width: f32, height: f32) -> UiAdapter<U, A> {
+    let cx = ViewContext { theme, width, height, lists: [] }
+    let root = app.view(cx)
+    UiAdapter { app: move app, root: move root, cx: move cx, draws: [], views: 1 }
 }
 
-/// Whether something changed since the last frame. An idle window draws nothing.
-pub fn UiAdapter.needs_frame<U, A>(a: UiAdapter<U, A>) -> bool { a.redraw }
-
-pub fn UiAdapter.quit_requested<U, A>(a: UiAdapter<U, A>) -> bool { a.quit }
-
-/// Builds and paints the next frame into `a.frame`.
-pub fn UiAdapter.draw<U: UiApp<A>, A: std.Clone>(mut a: UiAdapter<U, A>) needs { quark.ui.TextSystem } {
-    a.redraw = false
-    let root = a.app.view(ViewContext { theme: a.theme, width: a.width, height: a.height })
-    quark.ui.render_element(root, mut a.frame, quark.ui.FrameInput {
-        theme: a.theme, width: a.width, height: a.height, scale: a.scale, pointer: a.pointer
-    })
+priv fn UiAdapter.rebuild<U: UiApp<A>, A>(mut a: UiAdapter<U, A>) {
+    a.root = a.app.view(a.cx)
+    a.views += 1
 }
 
-/// Hands `action` to the app, which always asks for a new frame.
-pub fn UiAdapter.dispatch<U: UiApp<A>, A: std.Clone>(mut a: UiAdapter<U, A>, move action: A) {
+impl<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable> ui.App<A> for UiAdapter<U, A> {
+    fn draw(s: UiAdapter<U, A>, mut v: ui.View<A>) { quark.ui.lower(s.root, mut v, s.cx.theme) }
+
+    fn on(mut s: UiAdapter<U, A>, msg: A, mut cmds: ui.Cmds<A>) { s.dispatch(msg.clone(), mut cmds) }
+}
+
+priv fn UiAdapter.dispatch<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut s: UiAdapter<U, A>, move msg: A, mut cmds: ui.Cmds<A>) {
     let cx = UiContext {}
-    a.app.update(move action, mut cx)
-    if cx.quit { a.quit = true }
-    a.redraw = true
+    s.app.update(move msg, mut cx)
+    for d in move cx.draws {
+        s.draws.retain({ old => old.slot != d.slot })
+        s.draws.push(move d)
+    }
+    if cx.quit { cmds.quit() }
+    s.rebuild()
 }
 
-pub fn UiAdapter.resized<U, A>(mut a: UiAdapter<U, A>, width: f32, height: f32) {
-    if a.width == width && a.height == height { return }
-    a.width = width
-    a.height = height
-    a.redraw = true
-}
-
-pub fn UiAdapter.set_scale<U, A>(mut a: UiAdapter<U, A>, scale: f32) {
-    if a.scale == scale { return }
-    a.scale = scale
-    a.redraw = true
-}
-
-/// The pointer moved, or left the window. Asks for a frame only when what is under it changed.
-pub fn UiAdapter.pointer_moved<U, A>(mut a: UiAdapter<U, A>, at: Option<(f32, f32)>) {
-    a.pointer = at
-    if a.frame.hover_at(at) { a.redraw = true }
-}
-
-pub fn UiAdapter.pointer_down<U: UiApp<A>, A: std.Clone>(mut a: UiAdapter<U, A>, x: f32, y: f32) {
-    a.pointer_moved(.Some((x, y)))
-    if a.frame.click_at(x, y) is .Some(action) { a.dispatch(action.clone()) }
-}
-
-/// Assistive tech pressed the element `id`.
-pub fn UiAdapter.press<U: UiApp<A>, A: std.Clone>(mut a: UiAdapter<U, A>, id: quark.UiNodeId) {
-    if a.frame.action_of(id) is .Some(action) { a.dispatch(action.clone()) }
+/// Builds the view again when the scene's size or a list's rows moved. Call between the scene's
+/// input and its next step.
+pub fn UiAdapter.sync<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut a: UiAdapter<U, A>, mut scene: ui.Scene<A>) {
+    let size = scene.vp()
+    let stale = size.w != a.cx.width || size.h != a.cx.height
+    a.cx.width = size.w
+    a.cx.height = size.h
+    let seen: Vec<ListPlace> = []
+    quark.ui.each_list(a.root, { id, name, w =>
+        let height = if scene.rect_of(id) is .Some(r) { r.h } else { size.h }
+        let offset = scene.scroll_of(id)
+        let first = std.num.min(first_row(offset, w.row_height), w.count)
+        seen.push(ListPlace { id: name.clone(), offset, height, row_height: w.row_height, first })
+        if first != w.first || std.f32.ceil(height / w.row_height).to_u64() + 2 * LIST_STEP > w.end - w.first && w.end < w.count { stale = true }
+    })
+    a.cx.lists = move seen
+    if stale {
+        a.rebuild()
+        scene.invalidate()
+    }
 }

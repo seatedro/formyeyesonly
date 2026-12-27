@@ -1,5 +1,3 @@
-/// The macOS window. Everything here is a thin adapter over `ui.WindowHost`, the C interface of
-/// Blood's `ui` package: its AppKit shell, Metal renderer and CoreText shaping do the work.
 namespace quark.app
 
 pub struct WindowOptions {
@@ -8,150 +6,34 @@ pub struct WindowOptions {
     pub height: f32 = 600.0
 }
 
-priv fn face(w: quark.FontWeight) -> u8 {
-    match w {
-        .Normal => ui.FACE_REGULAR
-        .Medium => ui.FACE_MEDIUM
-        .Semibold => ui.FACE_SEMIBOLD
-        .Bold => ui.FACE_BOLD
+/// Draws the surfaces updates asked for and binds their textures. `ui` samples them in place.
+priv fn draw_surfaces<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut a: UiAdapter<U, A>, mut sh: ui.Window) needs { SurfaceSource, ui.WindowHost, ui.MacUnsafeHost } {
+    for d in a.draws {
+        let texture = SurfaceSource.render(d.slot, d.params.view_of())
+        if texture != 0 && ui.ExternalSlot.new(d.slot) is .Some(slot) { let _ = sh.bind_external(slot, .MetalTexture, texture, true) }
     }
+    a.draws.clear()
 }
 
-/// CoreText measurement through the open window `host`.
-pub layer HostText(move host: u64): quark.ui.TextSystem needs { ui.WindowHost } {
-    fn width(content: str, font_size: f32, weight: quark.FontWeight) -> f32 {
-        let family: [u8; 0] = []
-        ui.WindowHost.measure_text(host, content, font_size, face(weight).to_u64(), family)
-    }
-}
-
-/// The renderer's buffers, reused every frame.
-priv struct GpuFrame {
-    quads: Vec<ui.engine.QuadInst>
-    runs: Vec<ui.engine.TextRun>
-    nodes: Vec<ui.engine.A11yNode>
-    /// Accessibility ids the host holds, to retract the ones that go away.
-    shown: Vec<u64>
-    removed: Vec<u64>
-    labels: std.bytes.Bytes
-}
-
-priv fn rect(r: quark.Rect) -> ui.Rect { ui.Rect { x: r.x, y: r.y, w: r.width, h: r.height } }
-
-/// `ui` reads an all-zero clip as unclipped.
-priv fn clip(r: quark.Rect) -> ui.Rect { if r == quark.UNCLIPPED { ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } } else { rect(r) } }
-
-priv fn color(c: quark.Color) -> ui.Color { ui.Color.srgb(c.r, c.g, c.b, c.a.to_f32() / 255.0) }
-
-priv fn encode(scene: quark.Scene, mut g: GpuFrame) {
-    g.quads.clear()
-    g.runs.clear()
-    for q in scene.quads {
-        g.quads.push(ui.engine.quad(
-            rect(q.rect), clip(q.clip), ui.engine.QUAD_RECT, 0, q.corner_radius, q.border_width,
-            color(q.background), color(q.border_color), 0.0, 0.0, 0.0, 1.0,
-        ))
-    }
-    for t in scene.texts {
-        let c = t.color
-        g.runs.push(ui.engine.text_run(rect(t.rect), clip(t.clip), t.start, t.len, t.font_size, face(t.weight), 0, c.r, c.g, c.b, c.a))
-    }
-}
-
-/// Sends the frame's labelled elements to VoiceOver.
-priv fn publish_semantics<A>(host: u64, f: quark.ui.Frame<A>, mut g: GpuFrame) needs { ui.WindowHost } {
-    g.nodes.clear()
-    g.labels.clear()
-    g.removed.clear()
-    for n in f.semantics {
-        if n.role != .Button { continue }
-        let label = f.label(n)
-        let at = g.labels.len().to_u32()
-        g.labels.push_str(label)
-        g.nodes.push(ui.engine.A11yNode {
-            id: n.id.raw, parent: 0, x: n.bounds.x, y: n.bounds.y, w: n.bounds.width, h: n.bounds.height
-            label_at: at, label_len: label.len().to_u32(), value_at: 0, value_len: 0
-            pos_in_set: 0, set_size: 0, role: ui.engine.Role.Button.raw(), flags: 0, reserved: 0, pad: 0
-        })
-    }
-    for id in g.shown {
-        let kept = false
-        for n in g.nodes { if n.id == id { kept = true } }
-        if !kept { g.removed.push(id) }
-    }
-    g.shown.clear()
-    for n in g.nodes { g.shown.push(n.id) }
-    let _ = ui.WindowHost.a11y_update(host, g.nodes.view_of(), g.removed.view_of(), g.labels.view_of(), 0, 0)
-}
-
-/// `ui`'s frame-kind bits for a frame rebuilt from scratch.
-priv const PRESENT_REBUILD: u64 = 6
-
-priv fn present<A>(host: u64, f: quark.ui.Frame<A>, mut g: GpuFrame) needs { ui.WindowHost } {
-    encode(f.scene, mut g)
-    let _ = ui.WindowHost.present_frame(
-        host, g.quads.view_of(), [], [], g.runs.view_of(), f.scene.bytes.view_of(), [], [], [], PRESENT_REBUILD, 0,
-    )
-    publish_semantics(host, f, mut g)
-    let cursor: ui.PointerCursor = match f.cursor() { .Default => .Default, .Pointer => .Pointer }
-    let _ = ui.WindowHost.set_cursor(host, cursor.raw())
-}
-
-/// A window and the app inside it.
-pub struct UiWindow<U, A> {
-    pub adapter: UiAdapter<U, A>
-    priv host: u64
-    priv gpu: GpuFrame
-    priv closed: bool
-}
-
-/// Opens a window; `.None` when AppKit or Metal refuses.
-pub fn UiWindow.open<U, A>(move app: U, options: WindowOptions) -> Option<UiWindow<U, A>> needs { ui.WindowHost } {
-    let host = ui.WindowHost.open(options.width.to_u64(), options.height.to_u64(), options.title, 0)
-    if host == 0 { return .None }
-    let gpu = GpuFrame { quads: [], runs: [], nodes: [], shown: [], removed: [], labels: std.bytes.Bytes.new() }
-    .Some(UiWindow { adapter: UiAdapter.new<U, A>(move app, options.width, options.height), host, gpu, closed: false })
-}
-
-pub fn UiWindow.is_open<U, A>(w: UiWindow<U, A>) -> bool { !w.closed && !w.adapter.quit_requested() }
-
-pub fn UiWindow.host_handle<U, A>(w: UiWindow<U, A>) -> u64 { w.host }
-
-pub fn UiWindow.close<U, A>(mut w: UiWindow<U, A>) needs { ui.WindowHost } {
-    let _ = ui.WindowHost.close(w.host)
-    w.closed = true
-}
-
-/// Draws the frame that is due, if any, then waits up to `wait_ms` for input and routes it.
-pub fn UiWindow.turn<U: UiApp<A>, A: std.Clone>(mut w: UiWindow<U, A>, wait_ms: u64) needs { ui.WindowHost } {
-    if w.adapter.needs_frame() {
-        let out: [ui.DisplayMetrics; 1] = [ui.DisplayMetrics.zero(); 1]
-        if ui.WindowHost.window_display(w.host, mut out) == 1 { w.adapter.set_scale(out[0].scale) }
-        provide { HostText(w.host) } { w.adapter.draw() }
-        present(w.host, w.adapter.frame, mut w.gpu)
-    }
+/// Opens a window for `app` and runs it until the window closes, first giving it `start`. Returns the
+/// exit status: 0, or 2 when the window could not open.
+pub fn run_ui<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(move app: U, start: Option<A>, options: WindowOptions) -> u8 needs { SurfaceSource, ui.WindowHost, ui.MacUnsafeHost } {
+    let sh = ui.Window.open(options.width, options.height, options.title, .Dark, .Standard {})
+    if !sh.is_open() { return 2 }
+    let scene = ui.Scene.new<A>(options.width, options.height)
+    let a = UiAdapter.new<U, A>(move app, quark.ui.Theme.default_dark(), options.width, options.height)
+    if start is .Some(action) { ui.dispatch(mut scene, mut a, action.clone()) }
     let events: [ui.engine.HostEvent; 32] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 32]
-    let n = ui.WindowHost.poll(w.host, wait_ms, mut events)
-    for i in 0..n { route(mut w, events[i]) }
-}
-
-priv fn route<U: UiApp<A>, A: std.Clone>(mut w: UiWindow<U, A>, ev: ui.engine.HostEvent) {
-    let x = ev.a.to_f32() / 16.0
-    let y = ev.b.to_f32() / 16.0
-    if ev.kind == ui.engine.EV_QUIT { w.closed = true }
-    else if ev.kind == ui.engine.EV_RESIZE { w.adapter.resized(x, y) }
-    else if ev.kind == ui.engine.EV_MOVE { w.adapter.pointer_moved(.Some((x, y))) }
-    else if ev.kind == ui.engine.EV_DOWN && ui.engine.button_from_mods(ev.mods) is .Left { w.adapter.pointer_down(x, y) }
-    else if ev.kind == ui.engine.EV_A11Y_ACTION && ev.mods == ui.engine.A11Y_ACT_PRESS {
-        w.adapter.press(quark.UiNodeId { raw: ui.engine.a11y_event_id(ev).bits })
+    loop {
+        a.sync(mut scene)
+        draw_surfaces(mut a, mut sh)
+        let kind = scene.step_host(a, mut sh)
+        if !(kind is .Idle) || sh.has_pending_submit() || sh.needs_active_disarm(scene.wants_frame()) {
+            let _ = sh.present(mut scene, kind, scene.wants_frame())
+        }
+        let wait: u64 = if scene.wants_frame_now() { 16 } else { 1000 }
+        if !sh.poll_inputs(wait, mut events, mut scene, mut a, ui.OutlineText {}) { break }
     }
-}
-
-/// Opens a window for `app` and runs it until the window closes. Returns the exit status: 0, or 2
-/// when the window could not open.
-pub fn run_ui<U: UiApp<A>, A: std.Clone>(move app: U, options: WindowOptions) -> u8 needs { ui.WindowHost } {
-    let .Some(w) = UiWindow.open<U, A>(move app, options) else { return 2 }
-    while w.is_open() { w.turn(1000) }
-    w.close()
+    sh.close()
     0
 }
