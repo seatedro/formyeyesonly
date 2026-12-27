@@ -1,5 +1,6 @@
 #!/bin/sh
 # Tests the Apple layer without opening a window: test-apple.sh macosx|SIMULATOR BOOK.epub
+# It also builds appletool, which draws pages into PNG files and takes timings.
 # SIMULATOR is the identifier of one that is booted, as with `xcrun simctl boot`. Simulator.app isn't needed.
 set -eu
 cd "$(dirname "$0")/.."
@@ -18,6 +19,7 @@ build() {
 }
 build tests/c_test.c "$out/c_test"
 build tests/apple_test.m "$out/apple_test"
+build apple/tool.m "$out/appletool"
 case "$2" in /*) book=$2 ;; *) book="$PWD/$2" ;; esac
 $run "$out/c_test" "$book"
 $run "$out/apple_test" "$out/sample.epub" "$book"
