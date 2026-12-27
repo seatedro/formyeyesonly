@@ -32,17 +32,15 @@ final class PhotoRenderer: NSObject, MTKViewDelegate {
                 Task { @MainActor in editor.show(histogram) }
             }
         } catch { return }
-        if let changed = editor.takeChange() {
-            let timing = editor.timing
-            // The simulator can't say when a frame was shown, only when the GPU finished it.
-            #if targetEnvironment(simulator)
-            commands.addCompletedHandler { @Sendable _ in timing.add((CACurrentMediaTime() - changed) * 1000) }
-            #else
-            drawable.addPresentedHandler { @Sendable shown in
-                if shown.presentedTime > 0 { timing.add((shown.presentedTime - changed) * 1000) }
-            }
-            #endif
+        let changed = editor.takeChange(), timing = editor.timing
+        // The simulator can't say when a frame was shown, only when the GPU finished it.
+        #if targetEnvironment(simulator)
+        commands.addCompletedHandler { @Sendable _ in timing.shown(changed, at: CACurrentMediaTime()) }
+        #else
+        drawable.addPresentedHandler { @Sendable frame in
+            timing.shown(changed, at: frame.presentedTime > 0 ? frame.presentedTime : nil)
         }
+        #endif
         commands.present(drawable)
         commands.commit()
     }

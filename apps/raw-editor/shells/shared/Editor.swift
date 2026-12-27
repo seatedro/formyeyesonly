@@ -88,7 +88,11 @@ final class Editor {
         await open(URL(filePath: path))
         let count = arguments.integer(forKey: "sweep")
         guard count > 0, photo != nil else { return }
+        // Opened again to time it, because a window that is still appearing reports no frame times.
         try? await Task.sleep(for: .seconds(1))
+        _ = timing.drain()
+        await open(photo!.url)
+        try? await Task.sleep(for: .milliseconds(700))
         let first = timing.drain()
         let before = edits
         for i in 0..<count {
@@ -110,7 +114,17 @@ final class Editor {
 final class FrameTiming: @unchecked Sendable {
     private let lock = NSLock()
     private var times: [Double] = []
+    /// The oldest change whose frame was replaced before it was shown.
+    private var waiting: CFTimeInterval?
 
-    func add(_ milliseconds: Double) { lock.withLock { times.append(milliseconds) } }
-    func drain() -> [Double] { lock.withLock { defer { times = [] }; return times } }
+    /// `changed` is nil for a frame drawn without a new edit; `at` is nil for one that was never shown.
+    func shown(_ changed: CFTimeInterval?, at: CFTimeInterval?) {
+        lock.withLock {
+            let oldest = [waiting, changed].compactMap { $0 }.min()
+            waiting = at == nil ? oldest : nil
+            if let at, let oldest { times.append((at - oldest) * 1000) }
+        }
+    }
+
+    func drain() -> [Double] { lock.withLock { defer { times = []; waiting = nil }; return times } }
 }

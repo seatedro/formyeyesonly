@@ -3,7 +3,7 @@
 namespace rawcore
 
 /// Rows are padded to four floats, as Metal's `float4` is.
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct Develop {
     /// Exposure and white balance, in the working space (linear Rec. 2020).
     balance: [f32; 12]

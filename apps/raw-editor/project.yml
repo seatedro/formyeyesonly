@@ -35,7 +35,7 @@ targetTemplates:
   Tests:
     templates: [WithEngine]
     type: bundle.unit-test
-    sources: [tests]
+    sources: [tests/EngineTests.m]
     settings:
       GCC_PREPROCESSOR_DEFINITIONS: ['SAMPLES=\"$(SRCROOT)/samples\"']
 targets:
@@ -62,7 +62,23 @@ targets:
   PhoneTests:
     templates: [Tests]
     platform: iOS
+  PhoneUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [tests/ui]
+    settings:
+      OTHER_LDFLAGS: []
+      TEST_TARGET_NAME: PhoneShell
+    dependencies:
+      - target: PhoneShell
 schemes:
+  MacShell:
+    build: { targets: { MacShell: all } }
+  PhoneShell:
+    build: { targets: { PhoneShell: all } }
+  PhoneUITests:
+    build: { targets: { PhoneShell: all, PhoneUITests: [test] } }
+    test: { targets: [PhoneUITests] }
   MacTests:
     build: { targets: { MacTests: [test] } }
     test: { targets: [MacTests] }
