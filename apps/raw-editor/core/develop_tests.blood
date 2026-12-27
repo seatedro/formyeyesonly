@@ -1,0 +1,78 @@
+namespace rawcore
+
+priv fn near(a: f64, b: f64, tolerance: f64) -> bool { (a - b) < tolerance && (b - a) < tolerance }
+
+priv fn plain(edits: Edits) -> Develop { solve(edits, 5500.0, 0.0, OUTPUT_SRGB) }
+
+test "one stop doubles linear light" {
+    let one = plain(Edits { exposure: 1.0, ..no_edits() })
+    let two = plain(Edits { exposure: 2.0, ..no_edits() })
+    assert one.balance[0] == 2.0 && two.balance[5] == 4.0
+}
+
+test "exposure brings back light above white" {
+    let flat = develop_pixel(plain(no_edits()), 3.0, 3.0, 3.0)
+    let flatter = develop_pixel(plain(no_edits()), 4.0, 4.0, 4.0)
+    assert flatter[0] - flat[0] < 0.01
+    let down = plain(Edits { exposure: -3.0, ..no_edits() })
+    let a = develop_pixel(down, 3.0, 3.0, 3.0)
+    let b = develop_pixel(down, 4.0, 4.0, 4.0)
+    assert b[0] - a[0] > 0.05
+}
+
+test "contrast turns about middle grey, which stays grey" {
+    let d = plain(Edits { contrast: 100.0, ..no_edits() })
+    let flat = plain(no_edits())
+    let grey = develop_pixel(d, 0.18, 0.18, 0.18)
+    for i in 0u64..3 { assert near(grey[i].to_f64(), 0.4614, 0.001) }
+    assert develop_pixel(d, 0.5, 0.5, 0.5)[1] > develop_pixel(flat, 0.5, 0.5, 0.5)[1]
+    assert develop_pixel(d, 0.02, 0.02, 0.02)[1] < develop_pixel(flat, 0.02, 0.02, 0.02)[1]
+}
+
+test "the tone curve always rises" {
+    for corner in 0u64..27 {
+        let d = plain(Edits {
+            highlights: (corner % 3).to_f32() * 100.0 - 100.0,
+            shadows: (corner / 3 % 3).to_f32() * 100.0 - 100.0,
+            contrast: (corner / 9).to_f32() * 100.0 - 100.0,
+            ..no_edits()
+        })
+        let last = tone_stops(d, -12.0)
+        for i in 1u64..400 {
+            let next = tone_stops(d, i.to_f32() * 0.05 - 12.0)
+            assert next > last
+            last = next
+        }
+    }
+}
+
+test "highlights and shadows leave the other end alone" {
+    let down = plain(Edits { highlights: -100.0, ..no_edits() })
+    let up = plain(Edits { shadows: 100.0, ..no_edits() })
+    assert tone_stops(down, -2.0) == -2.0 && tone_stops(down, 4.0) == 2.5
+    assert tone_stops(up, 1.0) == 1.0 && tone_stops(up, -5.0) == -3.5
+}
+
+test "no saturation is grey" {
+    let out = develop_pixel(plain(Edits { saturation: -100.0, ..no_edits() }), 0.4, 0.1, 0.05)
+    assert near(out[0].to_f64(), out[1].to_f64(), 0.001) && near(out[1].to_f64(), out[2].to_f64(), 0.001)
+}
+
+test "white balance: the shot's own light changes nothing, hotter is warmer, more tint is pinker" {
+    let same = white_balance(5200.0, 8.0, 5200.0, 8.0)
+    assert near(same[0], 1.0, 0.0001) && near(same[4], 1.0, 0.0001) && near(same[1], 0.0, 0.0001)
+    let warm = apply3(white_balance(5200.0, 8.0, 8000.0, 8.0), [1.0, 1.0, 1.0])
+    assert warm[0] > 1.0 && warm[2] < 1.0
+    assert near(apply3(XYZ_FROM_WORKING, warm)[1], 1.0, 0.0001)
+    let pink = apply3(white_balance(5200.0, 0.0, 5200.0, 50.0), [1.0, 1.0, 1.0])
+    assert pink[1] < pink[0] && pink[1] < pink[2]
+}
+
+test "colour matrices keep white white" {
+    let there = mul3(WORKING_FROM_XYZ, XYZ_FROM_WORKING)
+    assert near(there[0], 1.0, 0.000001) && near(there[1], 0.0, 0.000001) && near(there[8], 1.0, 0.000001)
+    for output in 0u32..2 {
+        let white = apply3(output_matrix(output), [1.0, 1.0, 1.0])
+        for i in 0u64..3 { assert near(white[i], 1.0, 0.001) }
+    }
+}

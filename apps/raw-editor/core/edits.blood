@@ -1,0 +1,45 @@
+/// The edits a photo can carry, and their limits.
+namespace rawcore
+
+/// Sliders run -100..100 except where noted. `temperature` and `tint` count only when
+/// `custom_white_balance` is 1; otherwise the camera's own white balance stands.
+@repr(C) @derive(Copy, Eq)
+pub struct Edits {
+    /// Stops, -5..5.
+    exposure: f32
+    contrast: f32
+    highlights: f32
+    shadows: f32
+    saturation: f32
+    /// Kelvin, 2000..15000.
+    temperature: f32
+    /// Green to magenta, -150..150.
+    tint: f32
+    custom_white_balance: u32
+}
+
+pub fn no_edits() -> Edits {
+    Edits {
+        exposure: 0.0, contrast: 0.0, highlights: 0.0, shadows: 0.0, saturation: 0.0,
+        temperature: 0.0, tint: 0.0, custom_white_balance: 0,
+    }
+}
+
+/// `x` within the limits; NaN and infinity count as 0.
+priv fn limit(x: f32, lo: f32, hi: f32) -> f32 {
+    if std.f32.is_finite(x) { std.f32.clamp(x, lo, hi) } else { std.f32.clamp(0.0, lo, hi) }
+}
+
+pub fn clamp_edits(e: Edits) -> Edits {
+    let custom = e.custom_white_balance != 0
+    Edits {
+        exposure: limit(e.exposure, -5.0, 5.0),
+        contrast: limit(e.contrast, -100.0, 100.0),
+        highlights: limit(e.highlights, -100.0, 100.0),
+        shadows: limit(e.shadows, -100.0, 100.0),
+        saturation: limit(e.saturation, -100.0, 100.0),
+        temperature: if custom { limit(e.temperature, 2000.0, 15000.0) } else { 0.0 },
+        tint: if custom { limit(e.tint, -150.0, 150.0) } else { 0.0 },
+        custom_white_balance: if custom { 1 } else { 0 },
+    }
+}

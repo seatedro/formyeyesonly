@@ -1,0 +1,77 @@
+/// Edits saved as JSON beside the photo. The photo itself is never opened for writing: every write
+/// goes to a path that ends in `SUFFIX`.
+///
+/// Version 1 holds an `edits` object of numbers. `temperature` and `tint` are present only for a
+/// custom white balance. Adding or changing a field needs a new `VERSION`, so that an older build
+/// refuses the file instead of dropping what it doesn't know.
+namespace rawcore
+
+pub const VERSION: u64 = 1
+pub const SUFFIX: str = ".edits.json"
+
+@derive(Copy, Eq, std.Show)
+pub enum SidecarError { Missing, Malformed, Newer, NotASidecar, Io }
+
+pub fn sidecar_path(photo: str) -> str { "$photo${SUFFIX}" }
+
+pub fn encode_sidecar(edits: Edits) -> str {
+    let e = clamp_edits(edits)
+    let balance = if e.custom_white_balance != 0 {
+        ",\n    \"temperature\": ${e.temperature},\n    \"tint\": ${e.tint}"
+    } else { "" }
+    "{\n  \"version\": ${VERSION},\n  \"edits\": {\n    \"exposure\": ${e.exposure},\n    \"contrast\": ${e.contrast},\n    \"highlights\": ${e.highlights},\n    \"shadows\": ${e.shadows},\n    \"saturation\": ${e.saturation}$balance\n  }\n}\n"
+}
+
+priv fn number(edits: std.json.Value, name: str) -> Option<f32> fails { SidecarError } {
+    match edits.get_view(name) {
+        .None => .None,
+        .Some(v) => match v.as_f64() {
+            .Some(n) => .Some(n.to_f32()),
+            .None => fail SidecarError.Malformed,
+        },
+    }
+}
+
+pub fn decode_sidecar(text: [u8]) -> Edits fails { SidecarError } {
+    let root = std.json.Value.parse_bytes(text) catch { std.json.Bad { .. } => fail SidecarError.Malformed }
+    let .Some(version_value) = root.get_view("version") else { fail SidecarError.Malformed }
+    let .Some(version) = version_value.as_u64() else { fail SidecarError.Malformed }
+    if version > VERSION { fail SidecarError.Newer }
+    if version == 0 { fail SidecarError.Malformed }
+    let .Some(edits) = root.get_view("edits") else { fail SidecarError.Malformed }
+    if !edits.is_object() { fail SidecarError.Malformed }
+    let temperature = number(edits, "temperature")?
+    let tint = number(edits, "tint")?
+    if temperature.is_some() != tint.is_some() { fail SidecarError.Malformed }
+    clamp_edits(Edits {
+        exposure: number(edits, "exposure")? ?? 0.0,
+        contrast: number(edits, "contrast")? ?? 0.0,
+        highlights: number(edits, "highlights")? ?? 0.0,
+        shadows: number(edits, "shadows")? ?? 0.0,
+        saturation: number(edits, "saturation")? ?? 0.0,
+        temperature: temperature ?? 0.0,
+        tint: tint ?? 0.0,
+        custom_white_balance: if temperature.is_some() { 1 } else { 0 },
+    })
+}
+
+pub fn load_sidecar(path: str) -> Edits needs { std.sys.Fs } fails { SidecarError } {
+    if !path.ends_with(SUFFIX) { fail SidecarError.NotASidecar }
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { fail SidecarError.Missing }
+            fail SidecarError.Io
+        },
+    }
+    decode_sidecar(bytes)?
+}
+
+/// Replaces the sidecar in one step. A sidecar this build can't read is left as it is.
+pub fn save_sidecar(path: str, edits: Edits) needs { std.sys.Fs } fails { SidecarError } {
+    let _ = load_sidecar(path) catch {
+        SidecarError.Missing => no_edits(),
+        other => fail other,
+    }
+    let text = encode_sidecar(edits)
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail SidecarError.Io }
+}

@@ -1,0 +1,62 @@
+namespace rawcore
+
+priv fn sample_edits() -> Edits {
+    Edits {
+        exposure: 1.25, contrast: -20.0, highlights: -80.0, shadows: 35.5, saturation: 12.0,
+        temperature: 6100.0, tint: -7.5, custom_white_balance: 1,
+    }
+}
+
+test "edits are held to their limits" {
+    let nan: f32 = std.f32.from_bits(0x7fc0_0000)
+    let wild = clamp_edits(Edits { exposure: 99.0, contrast: nan, shadows: -500.0, ..no_edits() })
+    assert wild.exposure == 5.0 && wild.contrast == 0.0 && wild.shadows == -100.0
+}
+
+test "sidecar text keeps every edit" {
+    assert decode_sidecar(std.bytes.of_str(encode_sidecar(sample_edits())))? == sample_edits()
+    assert decode_sidecar(std.bytes.of_str(encode_sidecar(no_edits())))? == no_edits()
+    assert !encode_sidecar(no_edits()).contains("temperature")
+}
+
+priv fn refusal(text: str) -> Option<SidecarError> {
+    try {
+        let _ = decode_sidecar(std.bytes.of_str(text))?
+        Option<SidecarError>.None
+    } catch { e => .Some(e) }
+}
+
+test "bad sidecars are refused" {
+    assert refusal("") == .Some(.Malformed)
+    assert refusal("{\"version\": 1}") == .Some(.Malformed)
+    assert refusal("{\"version\": 1, \"edits\": {\"exposure\": \"2\"}}") == .Some(.Malformed)
+    assert refusal("{\"version\": 1, \"edits\": {\"temperature\": 5000}}") == .Some(.Malformed)
+    assert refusal("{\"version\": 2, \"edits\": {}}") == .Some(.Newer)
+}
+
+priv fn save_refusal(path: str) -> Option<SidecarError> needs { std.sys.Fs } {
+    try {
+        save_sidecar(path, sample_edits())?
+        Option<SidecarError>.None
+    } catch { e => .Some(e) }
+}
+
+test "saving writes only the sidecar" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("rawcore")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let photo = std.path.join(dir.path(), "a.NEF")
+        std.sys.write_text(photo, "raw bytes")?
+        let sidecar = sidecar_path(photo)
+        assert sidecar.ends_with("a.NEF.edits.json")
+        save_sidecar(sidecar, sample_edits())?
+        save_sidecar(sidecar, sample_edits())?
+        assert load_sidecar(sidecar)? == sample_edits()
+        assert save_refusal(photo) == .Some(.NotASidecar)
+        assert std.sys.Fs.read_text(photo)? == "raw bytes"
+        let newer = "{\"version\": 9, \"edits\": {}}"
+        std.sys.write_text(sidecar, newer)?
+        assert save_refusal(sidecar) == .Some(.Newer)
+        assert std.sys.Fs.read_text(sidecar)? == newer
+    }
+}

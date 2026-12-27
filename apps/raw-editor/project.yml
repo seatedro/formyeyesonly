@@ -1,0 +1,71 @@
+name: RawEditor
+options:
+  bundleIdPrefix: dev.local.raweditor
+  deploymentTarget: { macOS: "15.0", iOS: "18.0" }
+settings:
+  base:
+    ARCHS: arm64
+    SWIFT_VERSION: "6.0"
+    GCC_C_LANGUAGE_STANDARD: gnu23
+    CLANG_ENABLE_OBJC_ARC: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    GENERATE_INFOPLIST_FILE: YES
+    HEADER_SEARCH_PATHS: ["$(SRCROOT)/engine/include", "$(SRCROOT)/build/core/$(PLATFORM_NAME)"]
+    LIBRARY_SEARCH_PATHS: ["$(SRCROOT)/build/core/$(PLATFORM_NAME)"]
+    OTHER_LDFLAGS: ["-lrawcore"]
+targetTemplates:
+  WithEngine:
+    sources:
+      - path: engine
+        excludes: ["*.metal"]
+    preBuildScripts:
+      - name: Build the Blood library
+        script: '"$SRCROOT/scripts/build-core.sh" "$PLATFORM_NAME"'
+        basedOnDependencyAnalysis: false
+    dependencies:
+      - sdk: CoreImage.framework
+      - sdk: ImageIO.framework
+      - sdk: Metal.framework
+  Shell:
+    templates: [WithEngine]
+    type: application
+    sources: [shells/shared]
+    settings:
+      SWIFT_OBJC_BRIDGING_HEADER: engine/include/raw_engine.h
+  Tests:
+    templates: [WithEngine]
+    type: bundle.unit-test
+    sources: [tests]
+    settings:
+      GCC_PREPROCESSOR_DEFINITIONS: ['SAMPLES=\"$(SRCROOT)/samples\"']
+targets:
+  MacShell:
+    templates: [Shell]
+    platform: macOS
+    sources: [shells/mac]
+    settings:
+      CODE_SIGN_IDENTITY: "-"
+  PhoneShell:
+    templates: [Shell]
+    platform: iOS
+    sources: [shells/phone]
+    settings:
+      TARGETED_DEVICE_FAMILY: "1"
+      INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      INFOPLIST_KEY_UIFileSharingEnabled: YES
+      INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
+  MacTests:
+    templates: [Tests]
+    platform: macOS
+    settings:
+      CODE_SIGN_IDENTITY: "-"
+  PhoneTests:
+    templates: [Tests]
+    platform: iOS
+schemes:
+  MacTests:
+    build: { targets: { MacTests: [test] } }
+    test: { targets: [MacTests] }
+  PhoneTests:
+    build: { targets: { PhoneTests: [test] } }
+    test: { targets: [PhoneTests] }

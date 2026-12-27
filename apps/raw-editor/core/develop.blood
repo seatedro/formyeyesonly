@@ -1,0 +1,86 @@
+/// Turns edits into the numbers the GPU needs, and runs the same steps on the CPU so tests can
+/// compare the two. `engine/develop.metal` must match `develop_pixel` step for step.
+namespace rawcore
+
+/// Rows are padded to four floats, as Metal's `float4` is.
+@repr(C) @derive(Copy)
+pub struct Develop {
+    /// Exposure and white balance, in the working space (linear Rec. 2020).
+    balance: [f32; 12]
+    /// Working space to the output's linear RGB.
+    output: [f32; 12]
+    contrast: f32
+    highlights: f32
+    shadows: f32
+    saturation: f32
+}
+
+pub const GREY: f32 = 0.18
+/// The brightest value the output leaves untouched; above it highlights roll off towards 1.
+pub const SHOULDER: f32 = 0.6
+
+priv fn pad_rows(m: [f64; 9], gain: f64) -> [f32; 12] {
+    let out: [f32; 12] = [0.0; 12]
+    for r in 0u64..3 {
+        for c in 0u64..3 { out[r * 4 + c] = (m[r * 3 + c] * gain).to_f32() }
+    }
+    out
+}
+
+pub fn solve(edits: Edits, shot_temperature: f32, shot_tint: f32, output: u32) -> Develop {
+    let e = clamp_edits(edits)
+    let identity: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    let balance = if e.custom_white_balance != 0 {
+        let from_t = limit(shot_temperature, 2000.0, 15000.0)
+        let from_tint = limit(shot_tint, -150.0, 150.0)
+        white_balance(from_t.to_f64(), from_tint.to_f64(), e.temperature.to_f64(), e.tint.to_f64())
+    } else { identity }
+    Develop {
+        balance: pad_rows(balance, std.f64.exp2(e.exposure.to_f64())),
+        output: pad_rows(output_matrix(output), 1.0),
+        contrast: std.f32.exp2(e.contrast * 0.008),
+        highlights: e.highlights * 0.015,
+        shadows: e.shadows * 0.015,
+        saturation: 1.0 + e.saturation * 0.01,
+    }
+}
+
+/// Stops from middle grey in, stops from middle grey out. Highlights and shadows each move their own
+/// end by up to 1.5 stops over a 4 stop ramp, so the curve never turns back on itself.
+pub fn tone_stops(d: Develop, stops: f32) -> f32 {
+    let high = std.f32.smoothstep(-0.5, 3.5, stops)
+    let low = 1.0 - std.f32.smoothstep(-4.5, -0.5, stops)
+    (stops + d.highlights * high + d.shadows * low) * d.contrast
+}
+
+priv fn row(m: [f32; 12], r: u64, x: f32, y: f32, z: f32) -> f32 {
+    m[r * 4] * x + m[r * 4 + 1] * y + m[r * 4 + 2] * z
+}
+
+pub fn roll_off(x: f32) -> f32 {
+    if x <= SHOULDER { std.f32.max(x, 0.0) } else {
+        1.0 - (1.0 - SHOULDER) * std.f32.exp((SHOULDER - x) / (1.0 - SHOULDER))
+    }
+}
+
+pub fn encode(x: f32) -> f32 {
+    if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 }
+}
+
+pub fn develop_pixel(d: Develop, r: f32, g: f32, b: f32) -> [f32; 3] {
+    let r1 = row(d.balance, 0, r, g, b)
+    let g1 = row(d.balance, 1, r, g, b)
+    let b1 = row(d.balance, 2, r, g, b)
+    let luma = 0.2627002 * r1 + 0.6779981 * g1 + 0.0593017 * b1
+    let stops = std.f32.log2(std.f32.max(luma, 0.000001) / GREY)
+    let gain = std.f32.exp2(tone_stops(d, stops) - stops)
+    let y = luma * gain
+    let r2 = y + (r1 * gain - y) * d.saturation
+    let g2 = y + (g1 * gain - y) * d.saturation
+    let b2 = y + (b1 * gain - y) * d.saturation
+    [
+        encode(roll_off(row(d.output, 0, r2, g2, b2))),
+        encode(roll_off(row(d.output, 1, r2, g2, b2))),
+        encode(roll_off(row(d.output, 2, r2, g2, b2))),
+    ]
+}
