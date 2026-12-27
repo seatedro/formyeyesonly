@@ -1,0 +1,95 @@
+/// Runs a `UiApp` in one window, whatever that window is: `run_ui` drives it from AppKit events and
+/// `UiTestHarness` from a test.
+namespace quark.app
+
+/// An app is its state: `view` builds the element tree for a frame, and `update` handles the actions
+/// its elements emit.
+pub trait UiApp<A> {
+    fn view(app: Self, cx: quark.app.ViewContext) -> quark.ui.AnyElement<A>
+    fn update(mut app: Self, move action: A, mut cx: quark.app.UiContext)
+}
+
+/// What a view can read about the frame it builds.
+@derive(Copy)
+pub struct ViewContext {
+    pub theme: quark.ui.Theme
+    pub width: f32
+    pub height: f32
+}
+
+pub fn ViewContext.size(cx: ViewContext) -> (f32, f32) { (cx.width, cx.height) }
+
+/// What an update can ask of the window.
+pub struct UiContext { priv quit: bool = false }
+
+pub fn UiContext.quit(mut cx: UiContext) { cx.quit = true }
+
+pub struct UiAdapter<U, A> {
+    pub app: U
+    pub frame: quark.ui.Frame<A>
+    priv theme: quark.ui.Theme
+    priv width: f32
+    priv height: f32
+    priv scale: f32
+    priv pointer: Option<(f32, f32)>
+    priv redraw: bool
+    priv quit: bool
+}
+
+pub fn UiAdapter.new<U, A>(move app: U, width: f32, height: f32) -> UiAdapter<U, A> {
+    UiAdapter {
+        app, frame: quark.ui.Frame.new<A>(), theme: quark.ui.Theme.default_dark()
+        width, height, scale: 1.0, pointer: .None, redraw: true, quit: false
+    }
+}
+
+/// Whether something changed since the last frame. An idle window draws nothing.
+pub fn UiAdapter.needs_frame<U, A>(a: UiAdapter<U, A>) -> bool { a.redraw }
+
+pub fn UiAdapter.quit_requested<U, A>(a: UiAdapter<U, A>) -> bool { a.quit }
+
+/// Builds and paints the next frame into `a.frame`.
+pub fn UiAdapter.draw<U: UiApp<A>, A: std.Clone>(mut a: UiAdapter<U, A>) needs { quark.ui.TextSystem } {
+    a.redraw = false
+    let root = a.app.view(ViewContext { theme: a.theme, width: a.width, height: a.height })
+    quark.ui.render_element(root, mut a.frame, quark.ui.FrameInput {
+        theme: a.theme, width: a.width, height: a.height, scale: a.scale, pointer: a.pointer
+    })
+}
+
+/// Hands `action` to the app, which always asks for a new frame.
+pub fn UiAdapter.dispatch<U: UiApp<A>, A: std.Clone>(mut a: UiAdapter<U, A>, move action: A) {
+    let cx = UiContext {}
+    a.app.update(move action, mut cx)
+    if cx.quit { a.quit = true }
+    a.redraw = true
+}
+
+pub fn UiAdapter.resized<U, A>(mut a: UiAdapter<U, A>, width: f32, height: f32) {
+    if a.width == width && a.height == height { return }
+    a.width = width
+    a.height = height
+    a.redraw = true
+}
+
+pub fn UiAdapter.set_scale<U, A>(mut a: UiAdapter<U, A>, scale: f32) {
+    if a.scale == scale { return }
+    a.scale = scale
+    a.redraw = true
+}
+
+/// The pointer moved, or left the window. Asks for a frame only when what is under it changed.
+pub fn UiAdapter.pointer_moved<U, A>(mut a: UiAdapter<U, A>, at: Option<(f32, f32)>) {
+    a.pointer = at
+    if a.frame.hover_at(at) { a.redraw = true }
+}
+
+pub fn UiAdapter.pointer_down<U: UiApp<A>, A: std.Clone>(mut a: UiAdapter<U, A>, x: f32, y: f32) {
+    a.pointer_moved(.Some((x, y)))
+    if a.frame.click_at(x, y) is .Some(action) { a.dispatch(action.clone()) }
+}
+
+/// Assistive tech pressed the element `id`.
+pub fn UiAdapter.press<U: UiApp<A>, A: std.Clone>(mut a: UiAdapter<U, A>, id: quark.UiNodeId) {
+    if a.frame.action_of(id) is .Some(action) { a.dispatch(action.clone()) }
+}

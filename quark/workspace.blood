@@ -1,0 +1,4 @@
+Workspace {
+    members: ["core", "ui", "app", "counter"]
+    toolchain: "0.0.24"
+}

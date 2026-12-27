@@ -1,0 +1,48 @@
+/// What one frame draws, as flat columns a renderer reads. Text lives in one byte pool, so a
+/// reused scene repaints without allocating.
+namespace quark
+
+@derive(Copy, Eq) pub enum FontWeight { Normal, Medium, Semibold, Bold }
+
+@derive(Copy)
+pub struct Quad {
+    pub rect: Rect
+    pub clip: Rect
+    pub background: Color
+    pub border_color: Color
+    pub border_width: f32
+    pub corner_radius: f32
+}
+
+@derive(Copy)
+pub struct TextPrimitive {
+    pub rect: Rect
+    pub clip: Rect
+    pub start: u32
+    pub len: u32
+    pub font_size: f32
+    pub weight: FontWeight
+    pub color: Color
+}
+
+pub struct Scene {
+    pub quads: Vec<Quad>
+    pub texts: Vec<TextPrimitive>
+    pub bytes: std.bytes.Bytes
+}
+
+pub fn Scene.new() -> Scene { Scene { quads: [], texts: [], bytes: std.bytes.Bytes.new() } }
+
+pub fn Scene.clear(mut s: Scene) {
+    s.quads.clear()
+    s.texts.clear()
+    s.bytes.clear()
+}
+
+pub fn Scene.quad(mut s: Scene, q: Quad) { s.quads.push(q) }
+
+pub fn Scene.text(mut s: Scene, content: str, rect: Rect, clip: Rect, font_size: f32, weight: FontWeight, color: Color) {
+    let start = s.bytes.len().to_u32()
+    s.bytes.push_str(content)
+    s.texts.push(TextPrimitive { rect, clip, start, len: content.len().to_u32(), font_size, weight, color })
+}

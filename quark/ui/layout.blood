@@ -1,0 +1,228 @@
+/// Single-line flexbox over flat columns. This is new code, not a port: Quark uses taffy. It covers
+/// row and column direction, padding, gap, grow, shrink, basis, minimum sizes, justify and align.
+/// Nodes are stored in tree preorder, so sizing runs backwards over the rows and placement forwards,
+/// with no recursion. As in Quark, positions are not rounded.
+namespace quark.ui
+
+@derive(Copy)
+priv struct FlexItem {
+    node: u64
+    basis: f32
+    min: f32
+    grow: f32
+    shrink: f32
+    target: f32
+    frozen: bool
+}
+
+pub struct LayoutEngine {
+    priv style: Vec<quark.LayoutStyle>
+    /// One past the last row of the node's subtree.
+    priv end: Vec<u64>
+    /// Size of the node's content, padding included, before flexing.
+    priv content: Vec<quark.Size>
+    /// Whether the content size came with the node instead of from its children.
+    priv measured: Vec<bool>
+    priv bounds: Vec<quark.Rect>
+    priv items: Vec<FlexItem>
+}
+
+pub fn LayoutEngine.new() -> LayoutEngine { LayoutEngine { style: [], end: [], content: [], measured: [], bounds: [], items: [] } }
+
+pub fn LayoutEngine.clear(mut e: LayoutEngine) {
+    e.style.clear()
+    e.end.clear()
+    e.content.clear()
+    e.measured.clear()
+    e.bounds.clear()
+}
+
+pub fn LayoutEngine.len(e: LayoutEngine) -> u64 { e.style.len() }
+
+/// Starts a node; everything added before `close` is inside it.
+pub fn LayoutEngine.open(mut e: LayoutEngine, style: quark.LayoutStyle) -> u64 {
+    let node = e.style.len()
+    e.style.push(style)
+    e.end.push(node + 1)
+    e.content.push(quark.Size {})
+    e.measured.push(false)
+    e.bounds.push(quark.Rect {})
+    node
+}
+
+pub fn LayoutEngine.close(mut e: LayoutEngine, node: u64) { e.end[node] = e.style.len() }
+
+/// A node whose content has a known size, such as text.
+pub fn LayoutEngine.leaf(mut e: LayoutEngine, style: quark.LayoutStyle, content: quark.Size) -> u64 {
+    let node = e.open(style)
+    e.content[node] = content
+    e.measured[node] = true
+    node
+}
+
+pub fn LayoutEngine.bounds(e: LayoutEngine, node: u64) -> quark.Rect { e.bounds[node] }
+
+/// One past the last node inside `node`: its next sibling, if it has one.
+pub fn LayoutEngine.end(e: LayoutEngine, node: u64) -> u64 { e.end[node] }
+
+priv fn resolve(d: quark.Dimension, parent: f32) -> Option<f32> {
+    match d {
+        .Auto => .None
+        .Length(v) => .Some(v)
+        .Percent(p) => .Some(p * parent)
+    }
+}
+
+/// A length set in points; percentages have no size until the parent has one.
+priv fn fixed(d: quark.Dimension) -> Option<f32> { if d is .Length(v) { .Some(v) } else { .None } }
+
+/// The size a node asks for when nothing flexes it.
+priv fn hypothetical(e: LayoutEngine, node: u64) -> quark.Size {
+    let s = e.style[node]
+    let c = e.content[node]
+    quark.Size {
+        width: std.num.max(fixed(s.width) ?? c.width, fixed(s.min_width) ?? 0.0)
+        height: std.num.max(fixed(s.height) ?? c.height, fixed(s.min_height) ?? 0.0)
+    }
+}
+
+priv fn measure_content(mut e: LayoutEngine, node: u64) {
+    if e.measured[node] { return }
+    let s = e.style[node]
+    let main: f32 = 0.0
+    let cross: f32 = 0.0
+    let count: u64 = 0
+    let child = node + 1
+    while child < e.end[node] {
+        let size = hypothetical(e, child)
+        let row = s.direction == .Row
+        main += if row { size.width } else { size.height }
+        cross = std.num.max(cross, if row { size.height } else { size.width })
+        count += 1
+        child = e.end[child]
+    }
+    if count > 1 { main += s.gap * (count - 1).to_f32() }
+    let (w, h) = if s.direction == .Row { (main, cross) } else { (cross, main) }
+    e.content[node] = quark.Size {
+        width: w + s.padding.left + s.padding.right
+        height: h + s.padding.top + s.padding.bottom
+    }
+}
+
+/// CSS "resolving flexible lengths" with minimum sizes: freeze what hits its minimum, share the
+/// rest again.
+priv fn resolve_flex(mut items: Vec<FlexItem>, available: f32) {
+    let wanted: f32 = 0.0
+    for it in items { wanted += std.num.max(it.basis, it.min) }
+    let growing = wanted < available
+    for i in 0..items.len() {
+        let it = items[i]
+        items[i].target = std.num.max(it.basis, it.min)
+        items[i].frozen = if growing { it.grow <= 0.0 || it.basis < it.min } else { it.shrink * it.basis <= 0.0 || it.basis < it.min }
+    }
+    while true {
+        let free = available
+        let factors: f32 = 0.0
+        let weights: f32 = 0.0
+        let open: u64 = 0
+        for it in items {
+            if it.frozen { free -= it.target; continue }
+            free -= it.basis
+            factors += if growing { it.grow } else { it.shrink }
+            weights += if growing { it.grow } else { it.shrink * it.basis }
+            open += 1
+        }
+        if open == 0 { return }
+        if factors < 1.0 { free *= factors }
+        let clamped = false
+        for i in 0..items.len() {
+            let it = items[i]
+            if it.frozen { continue }
+            let weight = if growing { it.grow } else { it.shrink * it.basis }
+            let target = it.basis + free * weight / weights
+            if target < it.min {
+                items[i].target = it.min
+                items[i].frozen = true
+                clamped = true
+            } else {
+                items[i].target = target
+            }
+        }
+        if !clamped { return }
+    }
+}
+
+priv fn place_children(mut e: LayoutEngine, node: u64) {
+    let s = e.style[node]
+    let at = e.bounds[node]
+    let row = s.direction == .Row
+    let inner_w = std.num.max(at.width - s.padding.left - s.padding.right, 0.0)
+    let inner_h = std.num.max(at.height - s.padding.top - s.padding.bottom, 0.0)
+    let inner_main = if row { inner_w } else { inner_h }
+    let inner_cross = if row { inner_h } else { inner_w }
+
+    e.items.clear()
+    let child = node + 1
+    while child < e.end[node] {
+        let c = e.style[child]
+        let content = if row { e.content[child].width } else { e.content[child].height }
+        let size = resolve(if row { c.width } else { c.height }, inner_main)
+        let auto_min = if c.clips { 0.0 } else { std.num.min(content, size ?? content) }
+        let min = resolve(if row { c.min_width } else { c.min_height }, inner_main) ?? auto_min
+        let basis = resolve(c.flex_basis, inner_main) ?? (size ?? content)
+        e.items.push(FlexItem { node: child, basis, min, grow: c.flex_grow, shrink: c.flex_shrink, target: 0.0, frozen: false })
+        child = e.end[child]
+    }
+    let count = e.items.len()
+    if count == 0 { return }
+    let available = inner_main - s.gap * (count - 1).to_f32()
+    resolve_flex(mut e.items, available)
+
+    let used: f32 = 0.0
+    for it in e.items { used += it.target }
+    let left = available - used
+    let between: f32 = 0.0
+    let pos: f32 = 0.0
+    match s.justify_content {
+        .Start => {}
+        .Center => pos = left * 0.5
+        .End => pos = left
+        .SpaceBetween => if left > 0.0 && count > 1 { between = left / (count - 1).to_f32() }
+    }
+    for i in 0..count {
+        let it = e.items[i]
+        let c = e.style[it.node]
+        let content = if row { e.content[it.node].height } else { e.content[it.node].width }
+        let size = resolve(if row { c.height } else { c.width }, inner_cross)
+        let auto_size = if s.align_items == .Stretch { inner_cross } else { content }
+        let min = resolve(if row { c.min_height } else { c.min_width }, inner_cross) ?? 0.0
+        let cross = std.num.max(size ?? auto_size, min)
+        let shift = match s.align_items {
+            .Stretch | .Start => 0.0
+            .Center => (inner_cross - cross) * 0.5
+            .End => inner_cross - cross
+        }
+        let x = at.x + s.padding.left
+        let y = at.y + s.padding.top
+        e.bounds[it.node] = if row {
+            quark.Rect { x: x + pos, y: y + shift, width: it.target, height: cross }
+        } else {
+            quark.Rect { x: x + shift, y: y + pos, width: cross, height: it.target }
+        }
+        pos += it.target + s.gap + between
+    }
+}
+
+/// Lays out the tree rooted at row 0 in a `width` by `height` window.
+pub fn LayoutEngine.compute_layout(mut e: LayoutEngine, width: f32, height: f32) {
+    let n = e.style.len()
+    if n == 0 { return }
+    for i in 0..n { measure_content(mut e, n - 1 - i) }
+    let s = e.style[0]
+    let c = e.content[0]
+    e.bounds[0] = quark.Rect {
+        width: std.num.max(resolve(s.width, width) ?? c.width, resolve(s.min_width, width) ?? 0.0)
+        height: std.num.max(resolve(s.height, height) ?? c.height, resolve(s.min_height, height) ?? 0.0)
+    }
+    for i in 0..n { place_children(mut e, i) }
+}

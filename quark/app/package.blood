@@ -1,0 +1,13 @@
+/// Quark's app layer: the `UiApp` view/update shape, the window adapter, a headless test harness, and
+/// a macOS window. The window, the Metal renderer and CoreText come from Blood's own `ui` package,
+/// through its `ui.WindowHost` service.
+Package {
+    name: "quark.app"
+    caps: []
+    deps: [
+        Dep { name: "quark" }
+        Dep { name: "quark.ui" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+    ffi: .Some { value: Ffi { symbols: [] } }
+}

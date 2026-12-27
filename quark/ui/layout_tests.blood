@@ -1,0 +1,109 @@
+/// Layout read back as "id x,y wxh" for each test id, in the style of Quark's layout tests.
+namespace quark.ui.layout_tests
+
+@derive(Copy) priv enum Act { Hit }
+
+priv fn placements(root: quark.ui.AnyElement<Act>, width: f32, height: f32, ids: [str]) -> str {
+    let f = quark.ui.Frame.new<Act>()
+    provide { quark.ui.TextSystem.Fixed } {
+        quark.ui.render_element(root, mut f, quark.ui.FrameInput { theme: quark.ui.Theme.default_dark(), width, height })
+    }
+    let out = ""
+    for id in ids {
+        if !out.is_empty() { out.push("; ") }
+        let .Some(n) = f.find_test_id(id) else { out.push("$id missing"); continue }
+        let b = n.bounds
+        out.push("$id ${pt(b.x)},${pt(b.y)} ${pt(b.width)}x${pt(b.height)}")
+    }
+    out
+}
+
+/// Whole points without a trailing ".0".
+priv fn pt(v: f32) -> str { if v == std.f32.round(v) { "${v.to_i64()}" } else { "$v" } }
+
+priv fn cell(id: str) -> quark.ui.Div<Act> { quark.ui.div<Act>().test_id(id.clone()) }
+
+test "a row places children left to right with padding and gap, stretched across" {
+    let root = cell("root").w(300.0).h(100.0).p(10.0).gap(5.0)
+        .child(cell("a").w(40.0))
+        .child(cell("b").w(60.0).h(20.0))
+        .into_any()
+    assert placements(root, 300.0, 100.0, ["a", "b"]) == "a 10,10 40x80; b 55,10 60x20"
+}
+
+test "a column places children top to bottom" {
+    let root = cell("root").w(200.0).h(100.0).flex_col().gap(4.0)
+        .child(cell("a").h(10.0)).child(cell("b").h(20.0)).into_any()
+    assert placements(root, 200.0, 100.0, ["a", "b"]) == "a 0,0 200x10; b 0,14 200x20"
+}
+
+test "justify and align move children on their own axes" {
+    let centered = cell("root").w(100.0).h(50.0).items_center().justify_center()
+        .child(cell("a").w(20.0).h(10.0)).into_any()
+    assert placements(centered, 100.0, 50.0, ["a"]) == "a 40,20 20x10"
+    let ends = cell("root").w(100.0).h(50.0).items_end().justify_end()
+        .child(cell("a").w(20.0).h(10.0)).into_any()
+    assert placements(ends, 100.0, 50.0, ["a"]) == "a 80,40 20x10"
+    let between = cell("root").w(100.0).h(50.0).justify_between()
+        .child(cell("a").w(20.0)).child(cell("b").w(20.0)).child(cell("c").w(20.0)).into_any()
+    assert placements(between, 100.0, 50.0, ["a", "b", "c"]) == "a 0,0 20x50; b 40,0 20x50; c 80,0 20x50"
+}
+
+test "grow shares the space left by fixed siblings in proportion" {
+    let root = cell("root").w(320.0).h(10.0)
+        .child(cell("fixed").w(20.0))
+        .child(cell("one").flex_1())
+        .child(cell("two").flex_grow_val(2.0).basis(0.0))
+        .into_any()
+    assert placements(root, 320.0, 10.0, ["fixed", "one", "two"]) == "fixed 0,0 20x10; one 20,0 100x10; two 120,0 200x10"
+}
+
+test "shrink follows the basis and stops at a minimum size" {
+    let even = cell("root").w(150.0).h(10.0)
+        .child(cell("a").w(100.0)).child(cell("b").w(200.0)).into_any()
+    assert placements(even, 150.0, 10.0, ["a", "b"]) == "a 0,0 50x10; b 50,0 100x10"
+    let floored = cell("root").w(150.0).h(10.0)
+        .child(cell("a").w(100.0).min_w(80.0)).child(cell("b").w(200.0)).into_any()
+    assert placements(floored, 150.0, 10.0, ["a", "b"]) == "a 0,0 80x10; b 80,0 70x10"
+    let rigid = cell("root").w(150.0).h(10.0)
+        .child(cell("a").w(100.0).flex_shrink_0()).child(cell("b").w(200.0)).into_any()
+    assert placements(rigid, 150.0, 10.0, ["a", "b"]) == "a 0,0 100x10; b 100,0 50x10"
+}
+
+test "a container without a size wraps its text and padding" {
+    let root = cell("root").w(400.0).h(100.0).items_center()
+        .child(cell("button").px(16.0).h(36.0).child(quark.ui.text("abcd").size(20.0)))
+        .into_any()
+    assert placements(root, 400.0, 100.0, ["button"]) == "button 0,32 72x36"
+}
+
+test "full sizes follow the parent through nested containers" {
+    let root = cell("root").w_full().h_full().flex_col()
+        .child(cell("bar").h(30.0))
+        .child(cell("body").flex_1().child(cell("pane").w(50.0)).child(quark.ui.spacer()).child(cell("end").w(25.0)))
+        .into_any()
+    assert placements(root, 200.0, 130.0, ["root", "bar", "body", "pane", "end"])
+        == "root 0,0 200x130; bar 0,0 200x30; body 0,30 200x100; pane 0,30 50x100; end 175,30 25x100"
+}
+
+@budget(max_heap_allocs: 0)
+priv fn render_warm(root: quark.ui.AnyElement<Act>, mut f: quark.ui.Frame<Act>) {
+    provide { quark.ui.TextSystem.Fixed } {
+        quark.ui.render_element(root, mut f, quark.ui.FrameInput { theme: quark.ui.Theme.default_dark(), width: 200.0, height: 100.0 })
+    }
+}
+
+test "rendering into a warm frame allocates nothing" {
+    let root = cell("root").w_full().h_full().gap(4.0)
+        .child(quark.ui.text("label"))
+        .child(cell("button").on_click(.Hit).bg(quark.Color {}).hover { s => s.opacity(0.5) }.child(quark.ui.text("go")))
+        .into_any()
+    let f = quark.ui.Frame.new<Act>()
+    provide { quark.ui.TextSystem.Fixed } {
+        for _ in 0..2 {
+            quark.ui.render_element(root, mut f, quark.ui.FrameInput { theme: quark.ui.Theme.default_dark(), width: 200.0, height: 100.0 })
+        }
+    }
+    render_warm(root, mut f)
+    assert f.scene.texts.len() == 2
+}

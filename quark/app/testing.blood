@@ -1,0 +1,56 @@
+/// Drives a `UiApp` with no window, GPU or fonts, through the same adapter a window uses. Text is
+/// measured by `quark.ui.TextSystem.Fixed`.
+namespace quark.app
+
+pub struct UiTestHarness<U, A> {
+    pub adapter: UiAdapter<U, A>
+    priv frames: u64
+}
+
+pub fn UiTestHarness.new<U: UiApp<A>, A: std.Clone>(move app: U, width: f32, height: f32) -> UiTestHarness<U, A> {
+    let h = UiTestHarness { adapter: UiAdapter.new<U, A>(move app, width, height), frames: 0 }
+    h.settle()
+    h
+}
+
+/// Draws the frame that events asked for, if any.
+pub fn UiTestHarness.settle<U: UiApp<A>, A: std.Clone>(mut h: UiTestHarness<U, A>) {
+    if h.adapter.needs_frame() { h.frame() }
+}
+
+/// Draws a frame whether or not one is needed.
+pub fn UiTestHarness.frame<U: UiApp<A>, A: std.Clone>(mut h: UiTestHarness<U, A>) {
+    provide { quark.ui.TextSystem.Fixed } { h.adapter.draw() }
+    h.frames += 1
+}
+
+pub fn UiTestHarness.frame_count<U, A>(h: UiTestHarness<U, A>) -> u64 { h.frames }
+
+pub fn UiTestHarness.pointer_move<U: UiApp<A>, A: std.Clone>(mut h: UiTestHarness<U, A>, x: f32, y: f32) {
+    h.adapter.pointer_moved(.Some((x, y)))
+    h.settle()
+}
+
+pub fn UiTestHarness.click<U: UiApp<A>, A: std.Clone>(mut h: UiTestHarness<U, A>, x: f32, y: f32) {
+    h.adapter.pointer_down(x, y)
+    h.settle()
+}
+
+/// Clicks the middle of the element with `test_id`; false when there is none.
+pub fn UiTestHarness.click_node<U: UiApp<A>, A: std.Clone>(mut h: UiTestHarness<U, A>, test_id: str) -> bool {
+    let .Some(n) = h.adapter.frame.find_test_id(test_id) else { return false }
+    h.click(n.bounds.x + n.bounds.width * 0.5, n.bounds.y + n.bounds.height * 0.5)
+    true
+}
+
+/// Every painted string, one per line, in paint order.
+pub fn UiTestHarness.painted_text<U, A>(h: UiTestHarness<U, A>) -> str {
+    let out = ""
+    let bytes = h.adapter.frame.scene.bytes.view_of()
+    for t in h.adapter.frame.scene.texts {
+        if !out.is_empty() { out.push("\n") }
+        let end = (t.start + t.len).to_u64()
+        out.push(std.text.from_utf8_slice(bytes[t.start.to_u64()..end]) ?? "?")
+    }
+    out
+}

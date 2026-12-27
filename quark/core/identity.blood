@@ -1,0 +1,33 @@
+/// Stable identity: the same element gets the same id in every frame.
+namespace quark
+
+/// 64-bit FNV-1a of `key`, stable across runs.
+@overflow(wrap)
+pub fn stable_hash(key: str) -> u64 {
+    let bytes: [u8] = key
+    let hash: u64 = 0xcbf29ce484222325
+    for b in bytes {
+        hash = (hash ^ b.to_u64()) * 0x00000100000001b3
+    }
+    hash
+}
+
+/// Identity of one element: its `id`, or its key or position under its parent.
+@derive(Copy, Eq, Show, Hash)
+pub struct UiNodeId { pub raw: u64 }
+
+pub fn UiNodeId.root() -> UiNodeId { UiNodeId { raw: 0xcbf29ce484222325 } }
+
+pub fn UiNodeId.named(id: str) -> UiNodeId { UiNodeId { raw: stable_hash(id) } }
+
+/// The child of `parent` told apart from its siblings by `segment`.
+@overflow(wrap)
+pub fn UiNodeId.child(parent: UiNodeId, segment: u64) -> UiNodeId {
+    let hash = parent.raw
+    for i in 0..8u64 {
+        hash = (hash ^ ((segment >> (i * 8)) & 255)) * 0x00000100000001b3
+    }
+    UiNodeId { raw: hash }
+}
+
+pub fn UiNodeId.keyed(parent: UiNodeId, key: str) -> UiNodeId { parent.child(stable_hash(key)) }

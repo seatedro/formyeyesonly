@@ -1,0 +1,7 @@
+/// Quark's element tree: elements, builders, flex layout, theme, and one frame's layout and paint.
+Package {
+    name: "quark.ui"
+    caps: []
+    test_caps: []
+    deps: [Dep { name: "quark" }]
+}

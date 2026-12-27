@@ -1,0 +1,119 @@
+/// Pointer hit testing: one table per frame, in paint order, that answers "what is under the
+/// pointer" for hover and click alike. Column storage, stale-id detection and stacking rules
+/// follow Quark's `HitTable`.
+namespace quark
+
+@derive(Copy, Eq) pub enum CursorHint { Default, Pointer }
+
+/// What a hit entry responds to.
+@derive(Copy, Eq)
+pub struct HitFlags { pub bits: u8 = 0 }
+
+pub const HIT_BLOCKS_MOUSE: u8 = 1
+pub const HIT_HOVER: u8 = 2
+pub const HIT_CLICK: u8 = 4
+
+pub fn HitFlags.of(bits: u8) -> HitFlags { HitFlags { bits } }
+pub fn HitFlags.contains(f: HitFlags, bits: u8) -> bool { (f.bits & bits) == bits }
+
+/// A row of one frame's table. An id kept past its frame resolves to nothing instead of aliasing
+/// the row that reuses its index.
+@derive(Copy, Eq, Show)
+pub struct HitId {
+    priv frame: u32
+    priv index: u32
+}
+
+pub const UNCLIPPED: Rect = Rect { x: -1.0e9, y: -1.0e9, width: 2.0e9, height: 2.0e9 }
+
+/// The clip of an entry whose ancestors' clips do not overlap. `Rect.contains` includes edges, so
+/// a zero-size rect would still contain its origin.
+pub const EMPTY_CLIP: Rect = Rect { x: 0.0, y: 0.0, width: -1.0, height: -1.0 }
+
+pub struct HitTable {
+    priv frame: u32
+    priv bounds: Vec<Rect>
+    priv clip: Vec<Rect>
+    priv z: Vec<i32>
+    priv node: Vec<UiNodeId>
+    priv flags: Vec<HitFlags>
+    priv cursor: Vec<CursorHint>
+}
+
+pub fn HitTable.new() -> HitTable {
+    HitTable { frame: 1, bounds: [], clip: [], z: [], node: [], flags: [], cursor: [] }
+}
+
+pub fn HitTable.len(t: HitTable) -> u64 { t.bounds.len() }
+
+pub fn HitTable.row(t: HitTable, id: HitId) -> Option<u64> {
+    let index = id.index.to_u64()
+    if id.frame == t.frame && index < t.bounds.len() { .Some(index) } else { .None }
+}
+
+pub fn HitTable.push(
+    mut t: HitTable, bounds: Rect, clip: Rect, z: i32, node: UiNodeId, flags: HitFlags, cursor: CursorHint,
+) -> HitId {
+    let id = HitId { frame: t.frame, index: t.bounds.len().to_u32() }
+    t.bounds.push(bounds)
+    t.clip.push(clip)
+    t.z.push(z)
+    t.node.push(node)
+    t.flags.push(flags)
+    t.cursor.push(cursor)
+    id
+}
+
+pub fn HitTable.node(t: HitTable, id: HitId) -> Option<UiNodeId> {
+    let .Some(row) = t.row(id) else { return .None }
+    .Some(t.node[row])
+}
+
+pub fn HitTable.cursor(t: HitTable, id: HitId) -> Option<CursorHint> {
+    let .Some(row) = t.row(id) else { return .None }
+    .Some(t.cursor[row])
+}
+
+pub fn HitTable.flags(t: HitTable, id: HitId) -> Option<HitFlags> {
+    let .Some(row) = t.row(id) else { return .None }
+    .Some(t.flags[row])
+}
+
+/// Whether row `a` is above row `b`: higher z wins, then later paint.
+priv fn above(t: HitTable, a: u64, b: u64) -> bool {
+    t.z[a] > t.z[b] || (t.z[a] == t.z[b] && a > b)
+}
+
+/// Entries under `(x, y)` into `out`, topmost first, ending at the first `HIT_BLOCKS_MOUSE` entry.
+/// `out` keeps its buffer.
+pub fn HitTable.stack_at_into(t: HitTable, x: f32, y: f32, mut out: Vec<HitId>) {
+    out.clear()
+    for i in 0..t.bounds.len() {
+        if !t.bounds[i].contains(x, y) || !t.clip[i].contains(x, y) { continue }
+        out.push(HitId { frame: t.frame, index: i.to_u32() })
+        let at = out.len() - 1
+        while at > 0 && above(t, i, out[at - 1].index.to_u64()) {
+            let below = out[at - 1]
+            out[at] = below
+            at -= 1
+        }
+        out[at] = HitId { frame: t.frame, index: i.to_u32() }
+    }
+    for i in 0..out.len() {
+        if t.flags[out[i].index.to_u64()].contains(HIT_BLOCKS_MOUSE) {
+            out.truncate(i + 1)
+            return
+        }
+    }
+}
+
+/// Empties the table for a new frame, keeping its buffers. Ids issued before stop resolving.
+pub fn HitTable.reset(mut t: HitTable) {
+    t.frame = t.frame.wrapping_add(1)
+    t.bounds.clear()
+    t.clip.clear()
+    t.z.clear()
+    t.node.clear()
+    t.flags.clear()
+    t.cursor.clear()
+}
