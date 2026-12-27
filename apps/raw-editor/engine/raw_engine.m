@@ -17,8 +17,9 @@ static const char shader_source[] = {
 
 // Half floats in linear Rec. 2020 keep colours outside the screen's range and light above white.
 static const MTLPixelFormat scene_format = MTLPixelFormatRGBA16Float;
-// Exports go through the GPU in bands of this many rows, which bounds their memory.
-static const NSUInteger band_rows = 2048;
+// Exports go through the GPU in tiles, which bounds their memory and stays under every GPU's texture
+// limit (the iPhone simulator's is 8192).
+static const NSUInteger tile_edge = 4096;
 
 @interface REEngine : NSObject {
   @public
@@ -178,6 +179,13 @@ static rawcore_Develop solve(REPhoto *photo, const re_edits *edits, re_output ou
     return develop;
 }
 
+// The shader writes encoded values, which an sRGB format would encode a second time.
+static id<MTLTexture> without_encoding(id<MTLTexture> target) {
+    if (target.pixelFormat == MTLPixelFormatBGRA8Unorm_sRGB) return [target newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm];
+    if (target.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB) return [target newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
+    return target;
+}
+
 re_status re_photo_render(re_photo *handle, const re_edits *edits, re_output output,
                           void *mtl_command_buffer, void *mtl_texture,
                           re_histogram_ready histogram_ready, void *context) {
@@ -185,7 +193,8 @@ re_status re_photo_render(re_photo *handle, const re_edits *edits, re_output out
         REPhoto *photo = (__bridge REPhoto *)handle;
         REEngine *e = photo->engine;
         id<MTLCommandBuffer> commands = (__bridge id<MTLCommandBuffer>)mtl_command_buffer;
-        id<MTLTexture> target = (__bridge id<MTLTexture>)mtl_texture;
+        id<MTLTexture> target = without_encoding((__bridge id<MTLTexture>)mtl_texture);
+        if (!target) return RE_GPU_ERROR;
         rawcore_Develop develop = solve(photo, edits, output);
 
         id<MTLRenderPipelineState> pipeline;
@@ -271,14 +280,16 @@ re_status re_photo_export_jpeg(re_photo *handle, const re_edits *edits, const ch
         NSUInteger width = photo->info.width, height = photo->info.height, stride = width * 4;
         if (!image) return RE_FILE_ERROR;
         NSMutableData *pixels = [NSMutableData dataWithLength:stride * height];
-        NSUInteger rows = MIN(height, band_rows);
-        id<MTLTexture> scene = make_texture(e, scene_format, width, rows, NO, MTLStorageModePrivate);
-        id<MTLTexture> done = make_texture(e, MTLPixelFormatRGBA8Unorm, width, rows, NO, MTLStorageModeShared);
+        NSUInteger columns = MIN(width, tile_edge), rows = MIN(height, tile_edge);
+        id<MTLTexture> scene = make_texture(e, scene_format, columns, rows, NO, MTLStorageModePrivate);
+        id<MTLTexture> done = make_texture(e, MTLPixelFormatRGBA8Unorm, columns, rows, NO, MTLStorageModeShared);
         if (!pixels || !scene || !done) return RE_GPU_ERROR;
-        for (NSUInteger top = 0; top < height; top += rows) {
+        NSUInteger across = (width + columns - 1) / columns, down = (height + rows - 1) / rows;
+        for (NSUInteger tile = 0; tile < across * down; tile++) {
             @autoreleasepool {
-                NSUInteger count = MIN(rows, height - top);
-                if (!decode(e, image, CGRectMake(0, top, width, count), scene, NO)) return RE_GPU_ERROR;
+                NSUInteger left = tile % across * columns, top = tile / across * rows;
+                NSUInteger wide = MIN(columns, width - left), high = MIN(rows, height - top);
+                if (!decode(e, image, CGRectMake(left, top, wide, high), scene, NO)) return RE_GPU_ERROR;
                 id<MTLCommandBuffer> commands = [e->queue commandBuffer];
                 MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor new];
                 pass.colorAttachments[0].texture = done;
@@ -293,8 +304,8 @@ re_status re_photo_export_jpeg(re_photo *handle, const re_edits *edits, const ch
                 [commands commit];
                 [commands waitUntilCompleted];
                 if (commands.status != MTLCommandBufferStatusCompleted) return RE_GPU_ERROR;
-                [done getBytes:(uint8_t *)pixels.mutableBytes + top * stride bytesPerRow:stride
-                    fromRegion:MTLRegionMake2D(0, 0, width, count) mipmapLevel:0];
+                [done getBytes:(uint8_t *)pixels.mutableBytes + top * stride + left * 4 bytesPerRow:stride
+                    fromRegion:MTLRegionMake2D(0, 0, wide, high) mipmapLevel:0];
             }
         }
 

@@ -59,7 +59,8 @@ typedef enum re_output {
     RE_OUTPUT_DISPLAY_P3 = 1,
 } re_output;
 
-// NULL if the device can't run the engine.
+// Runs on the caller's device, so textures can be shared with its other renderers. NULL if the device
+// can't run the engine.
 re_engine *re_engine_create(void *mtl_device);
 // Close every photo first.
 void re_engine_destroy(re_engine *engine);
@@ -75,6 +76,10 @@ typedef void (*re_histogram_ready)(void *context, const re_histogram *histogram)
 // Adds the edited photo, fitted to the middle of mtl_texture, to mtl_command_buffer. The caller
 // presents and commits. histogram_ready may be NULL; otherwise it runs once the GPU is done, on
 // another thread.
+//
+// mtl_texture needs render target usage and must come from the engine's device. To sample it
+// elsewhere, also give it shader read usage and wait for mtl_command_buffer to complete. An sRGB
+// format suits a renderer that blends in linear light, as Blood's pkg/ui does, with RE_OUTPUT_SRGB.
 re_status re_photo_render(re_photo *photo, const re_edits *edits, re_output output,
                           void *mtl_command_buffer, void *mtl_texture,
                           re_histogram_ready histogram_ready, void *context);
