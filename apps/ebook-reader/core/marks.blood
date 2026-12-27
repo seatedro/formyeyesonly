@@ -1,0 +1,167 @@
+/// What a reader leaves in a book: where they are, bookmarks and highlights.
+///
+/// Each is tied to the text by an offset and by the words around it. The offset is exact as long as the
+/// file is the same. The words find the place again if the book was replaced by a corrected edition, or
+/// if a later version of this library reads its text differently.
+namespace book
+
+pub const MARKS_VERSION: u32 = 1
+
+/// Bytes of text kept on each side of a place.
+priv const CONTEXT: u64 = 48
+/// The longest passage saved in full. Longer ones keep their start.
+priv const MAX_PASSAGE: u64 = 4096
+
+/// A stretch of text in a book, or a place in it if `start` equals `end`.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Anchor {
+    /// The file in the book, and its index in the reading order in case the file was renamed.
+    pub path: str
+    pub section: u32
+    /// Bytes from the start of the chapter's text.
+    pub start: u32
+    pub end: u32
+    /// The words before, inside and after.
+    pub before: str
+    pub text: str
+    pub after: str
+}
+
+/// Every record has an id made by the app, a time in milliseconds since 1970, and stays as `deleted`
+/// after it is removed. Two devices can then be brought together record by record, the later one winning.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Position {
+    pub anchor: Anchor
+    /// From 0 to 1 through the whole book.
+    pub progress: f64
+    pub updated: u64
+    /// The device that wrote it, so that a reader can be asked before jumping.
+    pub device: str = ""
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Bookmark {
+    pub id: str
+    pub anchor: Anchor
+    pub title: str = ""
+    pub created: u64
+    pub updated: u64
+    pub deleted: bool = false
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Highlight {
+    pub id: str
+    pub anchor: Anchor
+    /// An index into the theme's highlight colours, so that it suits light and dark themes.
+    pub color: u32 = 0
+    pub note: str = ""
+    pub tags: Vec<str> = []
+    pub created: u64
+    pub updated: u64
+    pub deleted: bool = false
+}
+
+/// Everything saved for one book.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Marks {
+    pub version: u32
+    pub book: Identity
+    pub position: Option<Position> = .None
+    pub bookmarks: Vec<Bookmark> = []
+    pub highlights: Vec<Highlight> = []
+}
+
+pub fn Marks.new(id: Identity) -> Marks { Marks { version: MARKS_VERSION, book: id.clone() } }
+
+pub fn Marks.from_json(text: str) -> Marks fails { FileError } {
+    let _ = check_version(text, MARKS_VERSION)?
+    try { std.json.decode<Marks>(text)? } catch { e => fail FileError.Malformed { reason: "$e" } }
+}
+
+pub fn Marks.to_json(m: Marks) -> str { std.json.encode(m) }
+
+/// The nearest place at or before `at` where a character starts.
+priv fn floor_char(text: str, at: u64) -> u64 { text.floor_char_boundary(std.num.min(at, text.len())) }
+
+/// Ties `start..end` to the text around it.
+pub fn Chapter.anchor_at(ch: Chapter, start: u32, end: u32) -> Anchor {
+    let from = floor_char(ch.text, start.to_u64())
+    let to = std.num.max(floor_char(ch.text, end.to_u64()), from)
+    let before = floor_char(ch.text, if from > CONTEXT { from - CONTEXT } else { 0 })
+    Anchor {
+        path: ch.path.clone(), section: ch.section, start: from.to_u32(), end: to.to_u32()
+        before: ch.text[before..from].clone()
+        text: ch.text[from..floor_char(ch.text, std.num.min(to, from + MAX_PASSAGE))].clone()
+        after: ch.text[to..floor_char(ch.text, to + CONTEXT)].clone()
+    }
+}
+
+/// How an anchor was found again.
+@derive(std.Eq, std.Show, Copy)
+pub enum Found {
+    /// The text is where it was.
+    Exact
+    /// The same words are elsewhere in the chapter.
+    Moved
+    /// The words are gone. This is where they were, more or less.
+    Guess
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub struct Place { pub start: u32, pub end: u32, pub found: Found }
+
+/// How many bytes at the end of `a` equal the end of `b`.
+priv fn common_end(a: [u8], b: [u8]) -> u64 {
+    let n: u64 = 0
+    while n < a.len() && n < b.len() && a[a.len() - 1 - n] == b[b.len() - 1 - n] { n += 1 }
+    n
+}
+
+/// Finds an anchor in a chapter, which should be the one it names.
+pub fn Chapter.find_anchor(ch: Chapter, a: Anchor) -> Place {
+    let text: [u8] = ch.text
+    let n = text.len()
+    let length = if a.end > a.start { (a.end - a.start).to_u64() } else { 0 }
+    let start = a.start.to_u64()
+    if start + length <= n {
+        let same_text = std.bytes.starts_with(text[start..], a.text)
+        let same_before = start >= a.before.len() && std.bytes.eq(text[start - a.before.len()..start], a.before)
+        let same_after = std.bytes.starts_with(text[start + length..], a.after)
+        if same_text && ch.text.is_char_boundary(start) && ch.text.is_char_boundary(start + length) && (same_before || same_after) {
+            return Place { start: a.start, end: (start + length).to_u32(), found: .Exact }
+        }
+    }
+    // Look for the words, and of several matches take the one with the most familiar surroundings, then
+    // the nearest. A mere place has no words of its own, so it goes by those after it, or before it.
+    let by_before = a.text == "" && a.after == ""
+    let words = if a.text != "" { a.text.clone() } else if by_before { a.before.clone() } else { a.after.clone() }
+    let best: Option<(u64, u64, u64)> = .None
+    if words != "" {
+        let needle: [u8] = words
+        let from: u64 = 0
+        for _ in 0..10_000 {
+            let hit = std.bytes.find(text, from, n, needle)
+            if hit >= n { break }
+            let at = if by_before { hit + needle.len() } else { hit }
+            let familiar = common_end(text[0..hit], a.before)
+            if a.text != "" { familiar += std.bytes.common_prefix_len(text[hit + needle.len()..], a.after) }
+            let distance = if at > start { at - start } else { start - at }
+            let better = if best is .Some(b) { familiar > b.1 || (familiar == b.1 && distance < b.2) } else { true }
+            if better { best = .Some((at, familiar, distance)) }
+            from = hit + 1
+        }
+    }
+    if best is .Some(b) {
+        let end = std.num.min(b.0 + length, n)
+        return Place { start: b.0.to_u32(), end: floor_char(ch.text, end).to_u32(), found: .Moved }
+    }
+    let at = floor_char(ch.text, start)
+    Place { start: at.to_u32(), end: floor_char(ch.text, std.num.min(at + length, n)).to_u32(), found: .Guess }
+}
+
+/// The section an anchor belongs to: the file it names, or the one at the same index.
+pub fn Book.anchor_section(b: Book, a: Anchor) -> Option<u64> {
+    if b.section_of(a.path) is .Some(i) { return .Some(i) }
+    if a.section.to_u64() < b.info.sections.len() { .Some(a.section.to_u64()) } else { .None }
+}

@@ -1,0 +1,70 @@
+/// The one thing layout can't work out by itself: how wide text is. On Apple systems CoreText answers.
+namespace book
+
+pub const ITALIC: u32 = 1
+pub const SMALL_CAPITALS: u32 = 2
+pub const ALL_CAPITALS: u32 = 4
+
+/// A font to measure or draw with. `family` is 0 for the family in the reader's settings, 1 serif, 2 sans
+/// serif, 3 monospaced. `flags` adds up [[ITALIC]], [[SMALL_CAPITALS]] and [[ALL_CAPITALS]].
+@repr(C) @derive(std.Eq, std.Show, Copy)
+pub struct Font { pub size: f32, pub weight: u32, pub family: u32, pub flags: u32 }
+
+/// How far a font reaches above and below the baseline, both positive.
+@repr(C) @derive(std.Eq, std.Show, Copy)
+pub struct Metrics { pub ascent: f32, pub descent: f32 }
+
+pub service Measure {
+    /// Fills `out`, which is as long as `text`. Each character's width goes to its first byte. Where
+    /// several characters make one shape, the first takes the whole width and the others 0.
+    fn advances(text: str, font: Font, mut out: [f32]);
+    fn metrics(font: Font) -> Metrics;
+    /// Sets `out[i]` to 1 if `word` may be divided before byte `i`. `out` starts as zeros.
+    fn hyphens(word: str, language: str, mut out: [u8]);
+}
+
+/// Made-up widths that never change, for tests and for the command line.
+pub layer Measure.Rough: Measure {
+    fn advances(text: str, font: Font, mut out: [f32]) {
+        let b: [u8] = text
+        let bold: f32 = if font.weight >= 600 { 1.06 } else { 1.0 }
+        let i: u64 = 0
+        while i < b.len() {
+            let c = b[i]
+            if c < 0x80 {
+                let em: f32 = if font.family == 3 { 0.6 } else { rough_width(c) }
+                out[i] = em * font.size * bold
+                i += 1
+                continue
+            }
+            let scalar = std.text.scalar_at(text, i)
+            let zero = scalar == 0x200d || scalar == 0x2060 || (scalar >= 0x0300 && scalar <= 0x036f) || (scalar >= 0xfe00 && scalar <= 0xfe0f)
+            out[i] = if zero { 0.0 } else if is_wide(scalar) || scalar == 0x2014 { font.size } else { 0.5 * font.size * bold }
+            i += 1
+            while i < b.len() && b[i] & 0xc0 == 0x80 { out[i] = 0.0; i += 1 }
+        }
+    }
+
+    fn metrics(font: Font) -> Metrics { Metrics { ascent: font.size * 0.8, descent: font.size * 0.2 } }
+
+    /// Divides between a vowel and a consonant, at least two letters from the start and three from the end.
+    fn hyphens(word: str, language: str, mut out: [u8]) {
+        let b: [u8] = word
+        for i in 2..b.len() {
+            if i + 3 <= b.len() && is_vowel(b[i - 1]) && !is_vowel(b[i]) && b[i] < 0x80 { out[i] = 1 }
+        }
+    }
+}
+
+priv fn is_vowel(c: u8) -> bool {
+    let l = c | 0x20
+    l == 'a' || l == 'e' || l == 'i' || l == 'o' || l == 'u'
+}
+
+priv fn rough_width(c: u8) -> f32 {
+    match c {
+        ' ' | 'i' | 'j' | 'l' | 't' | 'f' | '.' | ',' | ';' | ':' | '\'' | '!' | '|' => 0.25
+        'm' | 'w' | 'M' | 'W' => 0.8
+        _ => if c >= 'A' && c <= 'Z' { 0.65 } else { 0.5 }
+    }
+}

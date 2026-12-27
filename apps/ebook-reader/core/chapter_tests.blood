@@ -1,0 +1,95 @@
+namespace book
+
+/// The styles of the first text equal to `words`, with the book's sheets and without.
+priv fn look(ch: Chapter, words: str) -> (TextStyle, TextStyle) fails { std.NotFound } {
+    let at = ch.text.find(words)?
+    for s in ch.spans { if s.start.to_u64() <= at && s.end.to_u64() > at { return (ch.styles[s.style.to_u64()], ch.styles[s.plain.to_u64()]) } }
+    fail std.NotFound {}
+}
+
+test "a chapter becomes blocks of clean text" {
+    let ch = chapter_of("<h2>A  Title</h2>\n<p>One\n <b> bold </b> word.<br/>Next</p><hr/><blockquote><p>Said</p></blockquote>loose <i>text</i><pre>\n a\n  b</pre>", "")?
+    assert sketch(ch) == "h2||A Title\np||One bold word.\nNext\nhr||\np||Said\np||loose text\npre|| a\n  b\n"
+    assert ch.title == "One" && ch.language == "en"
+    assert ch.blocks[3].quote == 1 && ch.blocks[4].quote == 0
+    assert ch.blocks[3].style.left.em == 2.0
+}
+
+test "lists carry their markers and depth" {
+    let ch = chapter_of("<ol start='3'><li>a</li><li value='9'><p>b</p><p>c</p></li><li>d<ul><li>e</li></ul></li></ol><ol style='list-style: upper-roman'><li>f</li></ol>", "")?
+    assert sketch(ch) == "p|3.|a\np|9.|b\np||c\np|10.|d\np|\u{2022}|e\np|I.|f\n"
+    assert ch.blocks[4].list == 2 && ch.blocks[5].list == 1
+    assert ch.blocks[4].style.left.em > ch.blocks[0].style.left.em
+}
+
+test "text keeps both the book's look and the plain one" {
+    let ch = chapter_of("<p class='x'>plain <em>loud</em> <span class='y'>small</span></p>", ".x { color: red; font-size: 2em; text-align: center } em { font-weight: bold } .y { font-variant: small-caps }")?
+    let (loud, loud_plain) = look(ch, "loud")?
+    assert loud.italic && loud.weight == 700 && loud.scale == 2.0 && loud.color == 0xffff_0000
+    assert loud_plain.italic && loud_plain.weight == 400 && loud_plain.scale == 1.0 && loud_plain.color == 0
+    assert look(ch, "small")?.0.capitals == .Small
+    assert ch.blocks[0].style.align == .Center && ch.blocks[0].plain.align == .Unset
+}
+
+test "margins meet, they do not add up" {
+    let ch = chapter_of("<div style='margin: 3em 0'><p style='margin: 1em 0'>a</p><p style='margin: 2em 1em 0 1em'>b</p></div><p>c</p>", "")?
+    assert ch.blocks[0].style.before.em == 3.0 && ch.blocks[0].style.after.em == 1.0
+    assert ch.blocks[1].style.before.em == 2.0 && ch.blocks[1].style.after.em == 3.0
+    assert ch.blocks[1].style.left.em == 1.0 && ch.blocks[1].plain.left.em == 0.0
+}
+
+test "links and notes point at text" {
+    let ch = chapter_of("<p id='top'>See<a epub:type='noteref' href='#n1'>1</a> and <a href='https://example.org/'>web</a> and <a href='javascript:x()'>bad</a><a href='#n2'><sup>2</sup></a></p><aside epub:type='footnote' id='n1' style='display: none'><p>The note.</p></aside><p id='n2'>Old note</p>", "")?
+    assert ch.links.len() == 3
+    assert ch.links[0].note && ch.links[0].fragment == "n1" && ch.text[ch.links[0].start.to_u64()..ch.links[0].end.to_u64()] == "1"
+    assert ch.links[1].url == "https://example.org/" && !ch.links[1].note
+    assert ch.links[2].note
+    let .Some((from, to)) = ch.note("n1") else { fail std.NotFound {} }
+    assert ch.text[from.to_u64()..to.to_u64()] == "The note."
+    let .Some((old_from, old_to)) = ch.note("n2") else { fail std.NotFound {} }
+    assert ch.text[old_from.to_u64()..old_to.to_u64()] == "Old note"
+    assert ch.anchor("top") == Option.Some(0u32) && ch.anchor("nowhere") is .None
+}
+
+test "pictures are one character, and missing ones leave their description" {
+    let ch = chapter_of("<p>a <img src='dot.gif' alt='A dot' width='50%'/> b</p><img src='gone.png' alt='Gone'/><img src='http://example.org/x.png' alt=''/>", "")?
+    assert sketch(ch) == "p||a \u{fffc} b\np||[Gone]\n"
+    assert ch.pictures.len() == 1 && ch.pictures[0].width == 8 && ch.pictures[0].height == 4
+    assert ch.pictures[0].alt == "A dot" && ch.pictures[0].wanted_width.frac == 0.5
+}
+
+test "tables become cells, and odd ones become text" {
+    let ch = chapter_of("<table><tr><th>a</th><th colspan='2'>b</th></tr><tr><td rowspan='2'>c</td><td>d</td><td>e</td></tr><tr><td>f</td><td>g</td></tr></table><table><tr><td>one</td></tr></table>", "")?
+    assert ch.tables.len() == 1
+    assert ch.tables[0].columns == 3 && ch.tables[0].rows == 3 && ch.tables[0].end == 7
+    let f = ch.cells[ch.blocks[5].cell.to_u64()]
+    assert f.row == 2 && f.column == 1
+    assert ch.cells[1].columns == 2 && ch.cells[0].header && !f.header
+    assert ch.blocks[7].cell == -1
+}
+
+test "markup this library does not know still gives its text" {
+    let ch = chapter_of("<custom-tag>x</custom-tag><ruby>\u{6f22}<rt>kan</rt></ruby><math alttext='E = mc2'><mi>E</mi></math><video src='x.mp4'>no video</video><script>alert(1)</script><p hidden='hidden'>h</p><object data='x'>fallback</object>", "")?
+    assert sketch(ch) == "p||x\u{6f22}(kan)E = mc2no videofallback\n"
+}
+
+test "line breaks between Japanese characters are not spaces" {
+    let ch = chapter_of("<p>\u{65e5}\u{672c}\n\u{8a9e} and\nmore</p>", "")?
+    assert ch.text == "\u{65e5}\u{672c}\u{8a9e} and more"
+}
+
+test "an empty chapter is empty" {
+    let ch = chapter_of("  <p> </p> <div/>", "")?
+    assert ch.blocks.len() == 0 && ch.text == ""
+    assert ch.block_at(0) is .None
+}
+
+test "the body's side margins are the reader's business" {
+    let ch = chapter_of("<p>a</p>", "body { margin: 1em 20% } p { margin-left: 1em }")?
+    assert ch.blocks[0].style.left == Len { em: 1.0 } && ch.blocks[0].style.right.is_zero()
+}
+
+test "old note links are known by their looks" {
+    let ch = chapter_of("<p>a<a href='#linknote-1'>1</a> b<a href='#linknoteref-1'>2</a> c<a href='#x'>[3]</a> <a href='#p9'>9</a></p>", "")?
+    assert [l.note for l in ch.links] == [true, false, true, false]
+}

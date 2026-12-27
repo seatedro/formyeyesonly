@@ -1,0 +1,37 @@
+namespace book
+
+/// A name and what it stands for, such as an id and an offset.
+pub struct Name { key: str, value: u32 }
+
+/// Looks names up by binary search. A book chooses its own ids, so a hash table could be made slow.
+pub struct Names { items: Vec<Name> }
+
+pub fn Names.new() -> Names { Names { items: [] } }
+
+pub fn Names.add(mut n: Names, key: str, value: u32) { n.items.push(Name { key: key.clone(), value }) }
+
+/// Call once after the last `add`. Of equal names, the first added wins.
+pub fn Names.seal(mut n: Names) {
+    n.items.sort_by { (a: Name, b: Name) -> std.Ordering =>
+        match std.text.cmp(a.key, b.key) {
+            .Equal => a.value.cmp(b.value)
+            other => other
+        }
+    }
+}
+
+/// The first position whose key is not below `key`.
+pub fn Names.lower_bound(n: Names, key: str) -> u64 {
+    let lo: u64 = 0
+    let hi = n.items.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if std.text.cmp(n.items[mid].key, key) is .Less { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+pub fn Names.find(n: Names, key: str) -> Option<u32> {
+    let at = n.lower_bound(key)
+    if at < n.items.len() && n.items[at].key == key { .Some(n.items[at].value) } else { .None }
+}

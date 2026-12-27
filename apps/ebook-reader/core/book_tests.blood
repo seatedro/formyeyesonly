@@ -1,0 +1,111 @@
+namespace book
+
+/// The error a file is refused with.
+priv fn refusal(bytes: [u8]) -> str {
+    try { let _ = Book.open(bytes)?; "opened" } catch { e => "$e" }
+}
+
+test "an EPUB 3 gives its metadata, cover, spine and contents" {
+    let b = Book.open(pack([
+        file("mimetype", "application/epub+zip")
+        file("META-INF/container.xml", CONTAINER)
+        file("OEBPS/book.opf", """
+<?xml version="1.0"?><package version="3.0" unique-identifier="uid" xmlns:dc="x"><metadata>
+<dc:identifier>other</dc:identifier><dc:identifier id="uid">urn:isbn:1</dc:identifier>
+<dc:title id="t">War &amp; Peace</dc:title><dc:title id="s">A Novel</dc:title><meta refines="#s" property="title-type">subtitle</meta>
+<dc:creator id="a">Leo Tolstoy</dc:creator><meta refines="#a" property="file-as">Tolstoy, Leo</meta><meta refines="#a" property="role">aut</meta>
+<dc:contributor>Louise Maude</dc:contributor><dc:language>en-GB</dc:language><meta property="dcterms:modified">2020-01-01</meta>
+<meta property="belongs-to-collection" id="c">Classics</meta><meta refines="#c" property="group-position">4</meta></metadata>
+<manifest><item id="nav" properties="nav" href="nav.xhtml" media-type="application/xhtml+xml"/><item id="one" href="text/one.xhtml" media-type="application/xhtml+xml"/>
+<item id="two" href="text/two%20b.xhtml" media-type="application/xhtml+xml"/><item id="img" properties="cover-image" href="images/cover.jpg" media-type="image/jpeg"/>
+<item id="odd" href="x.bin" media-type="application/x-odd" fallback="two"/><item id="evil" href="../../../../etc/passwd" media-type="application/xhtml+xml"/></manifest>
+<spine><itemref idref="one"/><itemref idref="odd" linear="no"/><itemref idref="evil"/><itemref idref="missing"/></spine></package>
+""")
+        file("OEBPS/nav.xhtml", "<nav epub:type='landmarks'><ol><li><a href='x'>No</a></li></ol></nav><nav epub:type='toc'><ol><li><a href='text/one.xhtml'>One</a><ol><li><a href='text/two%20b.xhtml#p2'>Two</a></li></ol></li><li><span>Group</span></li></ol></nav>")
+        file("OEBPS/text/one.xhtml", "<p>1</p>")
+        file("OEBPS/text/two b.xhtml", "<p id='p2'>2</p>")
+    ])?)?
+    let m = b.info.metadata
+    assert m.title == "War & Peace" && m.subtitle == "A Novel" && m.identifier == "urn:isbn:1"
+    assert m.authors[0] == Person { name: "Leo Tolstoy", sort_name: "Tolstoy, Leo", role: "aut" }
+    assert m.contributors.len() == 1 && m.languages[0] == "en-GB" && m.modified == "2020-01-01"
+    assert m.series == "Classics" && m.series_index == "4"
+    assert b.info.cover == "OEBPS/images/cover.jpg"
+    assert b.info.sections.len() == 2 && b.info.sections[1].path == "OEBPS/text/two b.xhtml" && !b.info.sections[1].linear
+    assert b.info.contents == [
+        Entry { title: "One", depth: 0, section: 0, fragment: "" }
+        Entry { title: "Two", depth: 1, section: 1, fragment: "p2" }
+        Entry { title: "Group", depth: 0, section: -1, fragment: "" }
+    ]
+    assert b.info.identity.hash.len() == 64
+    assert b.chapter(1)?.text == "2"
+}
+
+test "an EPUB 2 gives its contents from the NCX" {
+    let b = Book.open(pack([
+        file("META-INF/container.xml", CONTAINER)
+        file("OEBPS/book.opf", """
+<opf:package version="2.0" unique-identifier="i"><opf:metadata><dc:title>Old</dc:title><dc:creator opf:role="aut" opf:file-as="B, A">A B</dc:creator><dc:identifier id="i">x</dc:identifier><opf:meta name="cover" content="cv"/></opf:metadata>
+<opf:manifest><opf:item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><opf:item id="cv" href="cv.png" media-type="image/png"/><opf:item id="c" href="C.xhtml" media-type="application/xhtml+xml"/></opf:manifest>
+<opf:spine toc="ncx"><opf:itemref idref="c"/></opf:spine></opf:package>
+""")
+        file("OEBPS/toc.ncx", "<ncx><navMap><navPoint><navLabel><text>Part</text></navLabel><content src='c.xhtml'/><navPoint><navLabel><text>In</text></navLabel><content src='C.xhtml#a'/></navPoint></navPoint></navMap></ncx>")
+        file("OEBPS/c.xhtml", "<p>text</p>")
+    ])?)?
+    assert b.info.metadata.authors[0] == Person { name: "A B", sort_name: "B, A", role: "aut" }
+    assert b.info.cover == "OEBPS/cv.png"
+    assert b.info.contents.len() == 2 && b.info.contents[1] == Entry { title: "In", depth: 1, section: 0, fragment: "a" }
+    assert b.chapter(0)?.text == "text"
+}
+
+test "files that are not books are refused with a reason" {
+    assert refusal([]) == "BookError.NotAnEpub"
+    assert refusal(b"%PDF-1.7") == "BookError.NotAnEpub"
+    assert refusal(pack([file("a.txt", "x")])?) == "BookError.NotAnEpub"
+    assert refusal(b"PK\x03\x04 rubbish").starts_with("BookError.Damaged")
+    assert refusal(pack([file("META-INF/container.xml", CONTAINER)])?) == "BookError.Missing { path: OEBPS/book.opf }"
+}
+
+test "a locked book is refused, a book with scrambled fonts is not" {
+    let locked = pack([file("META-INF/container.xml", CONTAINER), file("META-INF/encryption.xml", "<encryption><enc:EncryptedData><enc:EncryptionMethod Algorithm='http://www.w3.org/2001/04/xmlenc#aes128-cbc'/></enc:EncryptedData></encryption>")])?
+    assert refusal(locked) == "BookError.Protected"
+    let fonts = pack([file("META-INF/container.xml", CONTAINER), file("META-INF/encryption.xml", "<encryption><enc:EncryptedData><enc:EncryptionMethod Algorithm='http://www.idpf.org/2008/embedding'/></enc:EncryptedData></encryption>")])?
+    assert refusal(fonts).contains("Missing")
+}
+
+test "every cut and many changed bytes fail safely" {
+    let whole = one_chapter("<p>Some text</p>", "p { color: red }")?
+    for n in 0..whole.len() { let _ = refusal(whole[0..n]) }
+    for i in 0..whole.len() {
+        for change in [1u8, 0x80, 0xff] {
+            let bad = whole.clone()
+            bad[i] = bad[i] ^ change
+            try { let b = Book.open(bad)?; let _ = b.chapter(0)? } catch { _ => {} }
+        }
+    }
+}
+
+test "an entry that unpacks to more than it says is refused" {
+    let a = zip.Archive.new()
+    a.put("META-INF/container.xml", std.bytes.of_str(CONTAINER), .Deflated)?
+    a.put("OEBPS/book.opf", Vec.filled<u8>(100_000, ' '), .Deflated)?
+    let entries = a.into_entries()
+    let lying = zip.Archive.new()
+    for e in move entries {
+        if e.path == "OEBPS/book.opf" { e.uncompressed_size = 100 }
+        lying.put_entry(e)?
+    }
+    let answer = refusal(lying.to_bytes())
+    assert answer == "BookError.TooLarge" || answer.contains("Damaged")
+}
+
+test "entries that claim gigabytes are refused before unpacking" {
+    let a = zip.Archive.new()
+    a.put("META-INF/container.xml", Vec.filled<u8>(140_000_000, ' '), .Deflated)?
+    assert refusal(a.to_bytes()) == "BookError.TooLarge"
+}
+
+test "progress runs from the first section to the last" {
+    let b = Book.open(one_chapter("<p>x</p>", "")?)?
+    assert b.progress(0, 0.0) == 0.0 && b.progress(0, 1.0) == 1.0 && b.progress(9, 1.0) == 0.0
+}

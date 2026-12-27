@@ -1,0 +1,252 @@
+namespace book
+
+priv const PAGE: Viewport = Viewport { width: 300.0, height: 400.0 }
+
+/// Settings that make the arithmetic easy: 10 points, ragged, no indents, 200 by 300 points of text.
+priv fn easy() -> Settings {
+    Settings {
+        font_size: 10.0, line_height: 2.0, paragraph_indent: 0.0, align: .Start, hyphenation: false, columns: 1, column_width: 0.0
+        margin_left: 50.0, margin_right: 50.0, margin_top: 50.0, margin_bottom: 50.0, ..Settings.new()
+    }
+}
+
+priv fn lay(ch: Chapter, s: Settings, view: Viewport) -> Layout {
+    provide { Measure.Rough } { flow(ch, measure(ch, s), s, view) }
+}
+
+/// The text of every line, with `/` between lines, `-` for a drawn hyphen and `|` between pages.
+priv fn show_lines(ch: Chapter, l: Layout) -> str {
+    let out = ""
+    for p in 0..l.page_count() {
+        if p > 0 { out.push("|") }
+        let first = true
+        for line in l.page_lines(p) {
+            if !first { out.push("/") }
+            first = false
+            out.push(ch.text[line.start.to_u64()..line.end.to_u64()])
+            if line.hyphen == 1 { out.push("-") }
+        }
+    }
+    out
+}
+
+/// What must hold for any layout: every character is shown once and in order, inside its column.
+pub fn check_layout(ch: Chapter, l: Layout, s: Settings, view: Viewport) {
+    let at: u64 = 0
+    let b: [u8] = ch.text
+    for line in l.lines {
+        assert line.start.to_u64() >= at && line.end >= line.start
+        for i in at..line.start.to_u64() { assert b[i] == ' ' || b[i] == '\n' || b[i] == 0xc2 || b[i] == 0xad }
+        assert ch.text.is_char_boundary(line.start.to_u64()) && ch.text.is_char_boundary(line.end.to_u64())
+        at = line.end.to_u64()
+        if s.flow is .Pages { assert line.top >= s.margin_top - 0.1 && line.top + line.height <= s.margin_top + l.column_height + 0.1 }
+        // One character wider than its column has nowhere better to go.
+        let shown = ch.text[line.start.to_u64()..line.end.to_u64()].clone()
+        assert line.x + line.width <= view.width + 0.1 || std.text.grapheme_count(shown.replace("\u{ad}", "")) <= 1
+    }
+    for i in at..b.len() { assert b[i] == ' ' || b[i] == '\n' || b[i] == 0xc2 || b[i] == 0xad }
+    for p in 1..l.page_count() { assert l.pages[p] >= l.pages[p - 1] }
+}
+
+test "lines break at spaces and hyphens" {
+    let ch = chapter_of("<p>aaaa bbbb cccc-dddd eeee</p>", "")?
+    // 5 points a letter: 60 points hold 12.
+    let s = Settings { margin_right: 190.0, ..easy() }
+    assert show_lines(ch, lay(ch, s, PAGE)) == "aaaa bbbb/cccc-dddd/eeee"
+    let narrow = Settings { margin_right: 220.0, ..easy() }
+    assert show_lines(ch, lay(ch, narrow, PAGE)) == "aaaa/bbbb/cccc-/dddd/eeee"
+}
+
+test "long words are cut only when nothing else works" {
+    let ch = chapter_of("<p>aa bbbbbbbbbbbbbbbb \u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}</p>", "")?
+    let s = Settings { margin_right: 210.0, ..easy() }
+    assert show_lines(ch, lay(ch, s, PAGE)) == "aa/bbbbbbbb/bbbbbbbb/\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}/\u{e9}\u{e9}"
+}
+
+test "hyphens come from the host, and from the book" {
+    let ch = chapter_of("<p>xx banana xx</p><p>xx kk\u{ad}kkkk</p>", "")?
+    let s = Settings { margin_right: 210.0, hyphenation: true, ..easy() }
+    assert show_lines(ch, lay(ch, s, PAGE)) == "xx ba-/nana xx/xx kk-/kkkk"
+    let off = Settings { hyphenation: false, ..s.clone() }
+    assert show_lines(ch, lay(ch, off, PAGE)) == "xx/banana/xx/xx kk-/kkkk"
+}
+
+test "Japanese breaks between characters but never before a full stop" {
+    let ch = chapter_of("<p>\u{4e00}\u{4e8c}\u{4e09}\u{56db}\u{3002}\u{4e94}</p>", "")?
+    let s = Settings { margin_right: 210.0, ..easy() }
+    assert show_lines(ch, lay(ch, s, PAGE)) == "\u{4e00}\u{4e8c}\u{4e09}/\u{56db}\u{3002}\u{4e94}"
+}
+
+test "justified lines fill the column, the last one does not" {
+    let ch = chapter_of("<p>aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk</p>", "")?
+    let s = Settings { align: .Justify, ..easy() }
+    let l = lay(ch, s, PAGE)
+    assert l.lines.len() == 2
+    assert l.lines[0].width == 200.0 && l.lines[0].space > 0.0 && l.lines[1].space == 0.0
+}
+
+test "pages leave no line alone" {
+    // 15 lines fit a page.
+    let ten = std.text.repeat("x<br/>", 9)
+    let ch = chapter_of("<p>${ten}x</p><p>1<br/>2<br/>3<br/>4<br/>5<br/>6</p>", "")?
+    assert lay(ch, easy(), PAGE).pages == [0, 14, 16]
+    let orphan = chapter_of("<p>${std.text.repeat("x<br/>", 13)}x</p><p>1<br/>2<br/>3</p>", "")?
+    assert lay(orphan, easy(), PAGE).pages == [0, 14, 17]
+}
+
+test "a heading moves on with the text below it" {
+    let ch = chapter_of("<p>${std.text.repeat("x<br/>", 11)}x</p><h2>Title</h2><p>1<br/>2<br/>3</p>", "")?
+    let l = lay(ch, easy(), PAGE)
+    assert l.pages == [0, 12, 16]
+    assert l.lines[12].top == 50.0 && l.lines[13].top > l.lines[12].top
+}
+
+test "columns share a page and scrolling has none" {
+    let ch = chapter_of("<p>${std.text.repeat("x<br/>", 39)}x</p>", "")?
+    let two = Settings { columns: 2, column_gap: 20.0, ..easy() }
+    let l = lay(ch, two, PAGE)
+    assert l.columns == 2 && l.column_width == 90.0 && l.page_count() == 2
+    assert l.lines[15].column == 1 && l.lines[15].x == 160.0 && l.lines[15].top == 50.0
+    let scroll = lay(ch, Settings { flow: .Scroll, ..two.clone() }, PAGE)
+    assert scroll.page_count() == 1 && scroll.columns == 1 && scroll.height == 40.0 * 20.0 + 100.0
+}
+
+test "how much of the book's design is kept" {
+    let ch = chapter_of("<p>a</p><p class='x'>b <code>c</code></p>", ".x { margin: 3em 0 0 2em; text-align: right; color: red; font-size: 2em; line-height: 1 }")?
+    let s = Settings { paragraph_indent: 1.0, ..easy() }
+    let keep = lay(ch, Settings { book_style: .Keep, ..s.clone() }, PAGE).lines[1]
+    let blend = lay(ch, Settings { book_style: .Blend, ..s.clone() }, PAGE).lines[1]
+    let ignore = lay(ch, Settings { book_style: .Ignore, ..s.clone() }, PAGE).lines[1]
+    assert keep.height == 20.0 && blend.height == 40.0 && ignore.height == 20.0
+    assert keep.x > 200.0 && blend.x > 200.0 && ignore.x == 60.0
+    provide { Measure.Rough } {
+        let color = Settings { book_style: .Keep, ..s.clone() }
+        assert measure(ch, color).runs[1].style.color == 0xffff_0000
+        assert measure(ch, s).runs[1].style.color == 0 && measure(ch, s).runs[2].font.family == 3
+    }
+}
+
+test "tables line up and long rows stay together" {
+    let row = "<tr><td>aa</td><td>bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb bbbb</td></tr>"
+    let ch = chapter_of("<table>${std.text.repeat(row, 8)}</table>", "")?
+    let l = lay(ch, easy(), PAGE)
+    assert l.lines[0].top == l.lines[1].top && l.lines[1].x > l.lines[0].x && l.lines[2].x == l.lines[1].x
+    for p in 0..l.page_count() { assert ch.cells[ch.blocks[l.page_lines(p)[0].block.to_u64()].cell.to_u64()].column == 0 }
+    check_layout(ch, l, easy(), PAGE)
+}
+
+test "pictures fit the page and sit in the text" {
+    let ch = chapter_of("<p>a <img src='dot.gif'/> b</p><img src='dot.gif' style='width: 100%'/>", "")?
+    let l = lay(ch, easy(), PAGE)
+    assert l.picture_widths == [8.0, 200.0] && l.lines[1].height == 100.0
+    provide { Measure.Rough } {
+        let m = measure(ch, easy())
+        let pieces = page_pieces(ch, m, l, easy(), 0)
+        assert pieces.len() == 4 && pieces[1].picture == 0 && pieces[1].width == 8.0 && pieces[1].height == 4.0
+        assert pieces[2].x == pieces[1].x + 8.0
+        assert range_boxes(ch, m, l, 0, 6, 7)[0].x == pieces[2].x + 2.5
+    }
+}
+
+test "pieces follow fonts, links and notes" {
+    let ch = chapter_of("<p>one <b>two</b> <a href='http://x.org/'>three <i>four</i></a> five</p><hr/>", "")?
+    provide { Measure.Rough } {
+        let s = easy()
+        let m = measure(ch, s)
+        let l = flow(ch, m, s, PAGE)
+        let text = ""
+        for p in page_pieces(ch, m, l, s, 0) {
+            text.push("[${ch.text[p.start.to_u64()..p.end.to_u64()]}${if p.link >= 0 { "*" } else { "" }}${if p.flags & RULE != 0 { "rule" } else { "" }}]")
+        }
+assert text == "[one ][two][ ][three *][four*][ five][rule]"
+    }
+}
+
+test "a tap finds the character under it, and an offset its page" {
+    let ch = chapter_of("<p>${std.text.repeat("abcd ", 400)}</p>", "")?
+    provide { Measure.Rough } {
+        let s = easy()
+        let m = measure(ch, s)
+        let l = flow(ch, m, s, PAGE)
+        check_layout(ch, l, s, PAGE)
+        assert l.page_count() > 2
+        for p in 0..l.page_count() {
+            assert l.page_of(l.page_start(p)) == p
+            let line = l.page_lines(p)[1]
+            for at in line.start..line.end {
+                let boxes = range_boxes(ch, m, l, p, at, at + 1)
+                assert boxes.len() == 1 && offset_at(ch, m, l, p, boxes[0].x + 0.1, boxes[0].y + 1.0) == at
+            }
+        }
+    }
+}
+
+test "strange windows and settings still give a layout" {
+    let ch = chapter_of("<h1>Head</h1><p>word ${std.text.repeat("longwordlongword ", 30)}</p><img src='dot.gif'/><table><tr><td>a</td><td>${std.text.repeat("cell ", 60)}</td></tr></table>", "")?
+    for size in [0.0f32, 1.0, 37.0, 120.0, 5000.0] {
+        for font in [6.0f32, 18.0, 96.0] {
+            for columns in 0u32..5 {
+                let s = Settings { font_size: font, columns, ..Settings.new() }
+                let view = Viewport { width: size, height: size }
+                let l = lay(ch, s, view)
+                assert l.page_count() >= 1 && l.lines.len() > 0
+                for i in 1..l.lines.len() { assert l.lines[i].start >= l.lines[i - 1].start }
+            }
+        }
+    }
+}
+
+test "only a font change needs measuring again" {
+    let ch = chapter_of("<p>a</p>", "")?
+    provide { Measure.Rough } {
+        let m = measure(ch, easy())
+        assert m.fits(Settings { margin_left: 9.0, columns: 2, line_height: 1.1, ..easy() })
+        assert !m.fits(Settings { font_size: 11.0, ..easy() }) && !m.fits(Settings { font_family: "X", ..easy() })
+    }
+}
+
+test "a saved place stays on the page that shows it, whatever the settings" {
+    let ch = chapter_of("<h1>T</h1><p>${std.text.repeat("Some words to read. ", 300)}</p>", "")?
+    let place = ch.anchor_at(3001, 3001)
+    for size in [8.0f32, 13.0, 30.0] {
+        for mode in [BookStyle.Keep, BookStyle.Blend, BookStyle.Ignore] {
+            let l = lay(ch, Settings { font_size: size, book_style: mode, columns: 2, ..easy() }, Viewport { width: 700.0, height: 500.0 })
+            let at = ch.find_anchor(place).start
+            let page = l.page_of(at)
+            let lines = l.page_lines(page)
+            assert at == 3001 && lines[0].start <= at && lines[lines.len() - 1].end >= at
+        }
+    }
+}
+
+priv const SCRAPS: [str; 34] = [
+    "<p>", "</p>", "<div class='a'>", "</div>", "<table>", "<tr>", "<td colspan='3'>", "<td rowspan='9'>", "</table>", "<li>", "<ol start='-5'>", "</ol>", "<br/>"
+    "<h2>", "</h2>", "<img src='dot.gif'/>", "<img src='dot.gif' width='50%'/>", "<hr/>", "<pre>", "</pre>", "text and more text ", "a", " ", "\n", "\u{ad}", "longwordwithoutanyspaces"
+    "\u{6f22}\u{5b57}\u{3002}", "<sup>", "</sup>", "<a href='#x'>", "</a>", "<span class='b'>", "</span>", "\u{1f469}\u{200d}\u{1f467}"
+]
+
+test "random markup never breaks the rules of layout" (seed: u64) {
+    let state = seed * 7919 + 1
+    for round in 0u64..60 {
+        let body = ""
+        for _ in 0..80 {
+            state = (state * 1103515245 + 12345) % 2147483648
+            body.push(SCRAPS[(state / 65536) % 34])
+        }
+        let ch = chapter_of(body, ".a { margin: 2em 10%; text-align: center; page-break-before: always } .b { font-size: 300%; text-transform: uppercase }")?
+        let s = Settings { font_size: (8 + (round % 5) * 7).to_f32(), columns: (round % 3).to_u32(), book_style: if round % 2 == 0 { .Keep } else { .Blend }, ..Settings.new() }
+        let view = Viewport { width: 420.0, height: 500.0 }
+        provide { Measure.Rough } {
+            let m = measure(ch, s)
+            let l = flow(ch, m, s, view)
+            check_layout(ch, l, s, view)
+            for p in 0..l.page_count() {
+                let at = l.page_start(p)
+                for piece in page_pieces(ch, m, l, s, p) {
+                    assert piece.start >= at && piece.end >= piece.start && ch.text.is_char_boundary(piece.start.to_u64())
+                    at = piece.end
+                }
+            }
+        }
+    }
+}

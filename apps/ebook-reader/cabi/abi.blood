@@ -1,0 +1,385 @@
+/// The C functions. `include/book_host.h` describes them for the caller.
+namespace book.cabi
+
+pub const VERSION: u32 = 1
+
+pub const TRAP: i32 = 0
+pub const OK: i32 = 1
+pub const BAD_HANDLE: i32 = -1
+pub const BUSY: i32 = -2
+pub const NOT_AN_EPUB: i32 = -3
+pub const DAMAGED: i32 = -4
+pub const PROTECTED: i32 = -5
+pub const TOO_LARGE: i32 = -6
+pub const MISSING: i32 = -7
+pub const MALFORMED: i32 = -8
+pub const NEWER: i32 = -9
+pub const NOT_LAID_OUT: i32 = -10
+pub const OUT_OF_RANGE: i32 = -11
+
+priv struct OpenBook { book: book.Book, last_path: str, last_bytes: Vec<u8> }
+
+priv struct OpenChapter {
+    chapter: book.Chapter
+    settings: book.Settings
+    measured: Option<book.Measured>
+    layout: Option<book.Layout>
+}
+
+priv const BOOKS: std.hot.BoxKey<Vec<OpenBook>> = std.hot.box_key<Vec<OpenBook>>()
+priv const CHAPTERS: std.hot.BoxKey<Vec<OpenChapter>> = std.hot.box_key<Vec<OpenChapter>>()
+
+@repr(C) @derive(Copy)
+pub struct LayoutInfo { pub pages: u64, pub lines: u64, pub columns: u32, pub column_width: f32, pub column_height: f32, pub gap: f32, pub height: f32 }
+
+/// The colours of a theme as 0xAARRGGBB, with up to eight for highlights.
+@repr(C) @derive(Copy)
+pub struct Palette {
+    pub dark: u32
+    pub background: u32
+    pub text: u32
+    pub secondary: u32
+    pub link: u32
+    pub selection: u32
+    pub highlight_count: u32
+    pub highlights: [u32; 8]
+}
+
+/// `found` is 0 if the text was where it was, 1 if it moved, 2 if this is only a guess.
+@repr(C) @derive(Copy)
+pub struct FoundPlace { pub start: u32, pub end: u32, pub found: u32 }
+
+priv extern service Host {
+    @indirect fn advances(f: u64, context: Option<std.ffi.MutPtr<()>>, text: [u8], font: book.Font, mut out: [f32])
+    @indirect fn metrics(f: u64, context: Option<std.ffi.MutPtr<()>>, font: book.Font, mut out: book.Metrics)
+    @indirect fn hyphens(f: u64, context: Option<std.ffi.MutPtr<()>>, word: [u8], language: [u8], mut out: [u8])
+}
+
+/// Measures by calling the app back.
+layer HostMeasure(advances_at: u64, metrics_at: u64, hyphens_at: u64, context: Option<std.ffi.MutPtr<()>>): book.Measure needs { Host, std.Unsafe } {
+    fn advances(text: str, font: book.Font, mut out: [f32]) { Host.advances(advances_at, context, std.bytes.of_str(text), font, mut out) }
+    fn metrics(font: book.Font) -> book.Metrics {
+        let m = book.Metrics { ascent: 0.0, descent: 0.0 }
+        Host.metrics(metrics_at, context, font, mut m)
+        m
+    }
+    fn hyphens(word: str, language: str, mut out: [u8]) {
+        if hyphens_at != 0 { Host.hyphens(hyphens_at, context, std.bytes.of_str(word), std.bytes.of_str(language), mut out) }
+    }
+}
+
+priv fn code(e: book.BookError) -> i32 {
+    match e {
+        .NotAnEpub => NOT_AN_EPUB
+        .Damaged { .. } => DAMAGED
+        .Protected => PROTECTED
+        .TooLarge => TOO_LARGE
+        .Missing { .. } => MISSING
+    }
+}
+
+priv fn file_code(e: book.FileError) -> i32 { match e { .Malformed { .. } => MALFORMED, .Newer { .. } => NEWER } }
+
+/// Copies as much as fits and always tells the whole length.
+priv fn give(bytes: [u8], mut out: [u8], mut needed: u64) -> i32 {
+    needed = bytes.len()
+    if out.len() > 0 && bytes.len() > 0 { let _ = std.slice.copy_bytes(mut out, bytes) }
+    OK
+}
+
+priv fn give_all<T: std.Copy>(items: [T], mut out: [T], mut needed: u64) -> i32 {
+    needed = items.len()
+    for i in 0..std.num.min(items.len(), out.len()) { out[i] = items[i] }
+    OK
+}
+
+priv fn with_book(handle: u64, f: |mut OpenBook| -> i32) -> i32 {
+    match std.hot.try_box_lease<Vec<OpenBook>>(handle, BOOKS) {
+        .Busy => BUSY
+        .Invalid => BAD_HANDLE
+        .Claimed((lease, data)) => {
+            let answer = f(mut data[0])
+            std.hot.box_restore(move lease, move data)
+            answer
+        }
+    }
+}
+
+priv fn with_chapter(handle: u64, f: |mut OpenChapter| -> i32) -> i32 {
+    match std.hot.try_box_lease<Vec<OpenChapter>>(handle, CHAPTERS) {
+        .Busy => BUSY
+        .Invalid => BAD_HANDLE
+        .Claimed((lease, data)) => {
+            let answer = f(mut data[0])
+            std.hot.box_restore(move lease, move data)
+            answer
+        }
+    }
+}
+
+@export("book_abi_version")
+pub fn c_abi_version() -> u32 { VERSION }
+
+@export("book_open")
+pub fn c_open(file: [u8], mut book_out: u64) -> i32 {
+    book_out = 0
+    let opened = try { book.Book.open(file)? } catch { e => return code(e) }
+    let slot: Vec<OpenBook> = [OpenBook { book: opened, last_path: "", last_bytes: [] }]
+    match std.hot.try_box_new_shared_with_key(move slot, BOOKS) {
+        .Ok(id) => { book_out = id; OK }
+        .Err(_) => TOO_LARGE
+    }
+}
+
+@export("book_close")
+pub fn c_close(handle: u64) -> i32 {
+    match std.hot.try_box_lease<Vec<OpenBook>>(handle, BOOKS) {
+        .Busy => BUSY
+        .Invalid => BAD_HANDLE
+        .Claimed((lease, _)) => { std.hot.box_retire(move lease); OK }
+    }
+}
+
+@export("book_info")
+pub fn c_info(handle: u64, mut out: [u8], mut needed: u64) -> i32 {
+    with_book(handle) { mut b => give(std.json.encode(b.book.info), mut out, mut needed) }
+}
+
+@export("book_resource")
+pub fn c_resource(handle: u64, path: [u8], mut out: [u8], mut needed: u64) -> i32 {
+    let name = std.text.from_utf8_lossy(path)
+    with_book(handle) { mut b =>
+        needed = 0
+        // The caller asks once for the size and once for the bytes, so they are kept in between.
+        if b.last_path != name || name == "" {
+            let bytes = try b.book.resource(name)
+            match move bytes {
+                .Ok(v) => { b.last_bytes = v; b.last_path = name.clone() }
+                .Err(e) => return code(e)
+            }
+        }
+        let answer = give(b.last_bytes, mut out, mut needed)
+        if out.len() >= b.last_bytes.len() { b.last_bytes = []; b.last_path = "" }
+        answer
+    }
+}
+
+/// From 0 to 1, or -1 for a bad handle.
+@export("book_progress")
+pub fn c_progress(handle: u64, section: u64, part: f64) -> f64 {
+    let answer: f64 = -1.0
+    let _ = with_book(handle) { mut b => answer = b.book.progress(section, part); OK }
+    answer
+}
+
+@export("book_chapter_open")
+pub fn c_chapter_open(handle: u64, section: u64, mut chapter_out: u64) -> i32 {
+    chapter_out = 0
+    let read: Option<book.Chapter> = .None
+    let answer = with_book(handle) { mut b =>
+        match try b.book.chapter(section) {
+            .Ok(ch) => { read = .Some(ch); OK }
+            .Err(e) => code(e)
+        }
+    }
+    let .Some(chapter) = move read else { return answer }
+    let slot: Vec<OpenChapter> = [OpenChapter { chapter, settings: book.Settings.new(), measured: .None, layout: .None }]
+    match std.hot.try_box_new_shared_with_key(move slot, CHAPTERS) {
+        .Ok(id) => { chapter_out = id; OK }
+        .Err(_) => TOO_LARGE
+    }
+}
+
+@export("book_chapter_close")
+pub fn c_chapter_close(handle: u64) -> i32 {
+    match std.hot.try_box_lease<Vec<OpenChapter>>(handle, CHAPTERS) {
+        .Busy => BUSY
+        .Invalid => BAD_HANDLE
+        .Claimed((lease, _)) => { std.hot.box_retire(move lease); OK }
+    }
+}
+
+@export("book_chapter_text")
+pub fn c_chapter_text(handle: u64, mut out: [u8], mut needed: u64) -> i32 {
+    with_chapter(handle) { mut c => give(c.chapter.text, mut out, mut needed) }
+}
+
+@export("book_chapter_model")
+pub fn c_chapter_model(handle: u64, mut out: [u8], mut needed: u64) -> i32 {
+    with_chapter(handle) { mut c => give(c.chapter.model_json(), mut out, mut needed) }
+}
+
+@export("book_chapter_anchor")
+pub fn c_chapter_anchor(handle: u64, id: [u8], mut offset: u32) -> i32 {
+    let name = std.text.from_utf8_lossy(id)
+    with_chapter(handle) { mut c =>
+        match c.chapter.anchor(name) { .Some(at) => { offset = at; OK }, .None => MISSING }
+    }
+}
+
+@export("book_chapter_note")
+pub fn c_chapter_note(handle: u64, id: [u8], mut start: u32, mut end: u32) -> i32 {
+    let name = std.text.from_utf8_lossy(id)
+    with_chapter(handle) { mut c =>
+        match c.chapter.note(name) { .Some(r) => { start = r.0; end = r.1; OK }, .None => MISSING }
+    }
+}
+
+@export("book_layout")
+pub fn c_layout(
+    handle: u64,
+    settings: [u8],
+    width: f32,
+    height: f32,
+    advances: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, [u8], book.Font, mut [f32])>,
+    metrics: std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, book.Font, mut book.Metrics)>,
+    hyphens: Option<std.ffi.CFn<fn(Option<std.ffi.MutPtr<()>>, [u8], [u8], mut [u8])>>,
+    context: Option<std.ffi.MutPtr<()>>,
+    mut info: LayoutInfo,
+) -> i32 {
+    if !(width >= 0.0 && width < 100_000.0 && height >= 0.0 && height < 100_000.0) { return OUT_OF_RANGE }
+    let text = std.text.from_utf8_slice(settings) catch { _ => return MALFORMED }
+    let s = try { book.Settings.from_json(text)? } catch { e => return file_code(e) }
+    let hyphens_at: u64 = if hyphens is .Some(h) { std.ffi.CFn.raw(h) } else { 0 }
+    match std.hot.try_box_lease<Vec<OpenChapter>>(handle, CHAPTERS) {
+        .Busy => BUSY
+        .Invalid => BAD_HANDLE
+        .Claimed((lease, data)) => {
+            provide { std.Unsafe } {
+                provide { Host, HostMeasure(std.ffi.CFn.raw(advances), std.ffi.CFn.raw(metrics), hyphens_at, context) } {
+                    let fits = if data[0].measured is .Some(m) { m.fits(s) } else { false }
+                    if !fits { data[0].measured = .Some(book.measure(data[0].chapter, s)) }
+                    if data[0].measured is .Some(m) {
+                        data[0].layout = .Some(book.flow(data[0].chapter, m, s, book.Viewport { width, height }))
+                    }
+                }
+            }
+            if data[0].layout is .Some(l) {
+                info = LayoutInfo { pages: l.page_count(), lines: l.lines.len(), columns: l.columns, column_width: l.column_width, column_height: l.column_height, gap: l.gap, height: l.height }
+            }
+            data[0].settings = s
+            std.hot.box_restore(move lease, move data)
+            OK
+        }
+    }
+}
+
+@export("book_forget_widths")
+pub fn c_forget_widths(handle: u64) -> i32 { with_chapter(handle) { mut c => c.measured = .None; c.layout = .None; OK } }
+
+@export("book_page_lines")
+pub fn c_page_lines(handle: u64, page: u64, mut out: [book.Line], mut needed: u64) -> i32 {
+    with_chapter(handle) { mut c =>
+        needed = 0
+        let .Some(l) = c.layout else { return NOT_LAID_OUT }
+        if page >= l.page_count() { return OUT_OF_RANGE }
+        give_all(l.page_lines(page), mut out, mut needed)
+    }
+}
+
+@export("book_page_pieces")
+pub fn c_page_pieces(handle: u64, page: u64, mut out: [book.Piece], mut needed: u64) -> i32 {
+    with_chapter(handle) { mut c =>
+        needed = 0
+        let .Some(l) = c.layout else { return NOT_LAID_OUT }
+        let .Some(m) = c.measured else { return NOT_LAID_OUT }
+        if page >= l.page_count() { return OUT_OF_RANGE }
+        give_all(book.page_pieces(c.chapter, m, l, c.settings, page), mut out, mut needed)
+    }
+}
+
+@export("book_page_of")
+pub fn c_page_of(handle: u64, offset: u32, mut page: u64) -> i32 {
+    with_chapter(handle) { mut c =>
+        let .Some(l) = c.layout else { return NOT_LAID_OUT }
+        page = l.page_of(offset)
+        OK
+    }
+}
+
+@export("book_page_start")
+pub fn c_page_start(handle: u64, page: u64, mut offset: u32) -> i32 {
+    with_chapter(handle) { mut c =>
+        let .Some(l) = c.layout else { return NOT_LAID_OUT }
+        if page >= l.page_count() { return OUT_OF_RANGE }
+        offset = l.page_start(page)
+        OK
+    }
+}
+
+@export("book_offset_at")
+pub fn c_offset_at(handle: u64, page: u64, x: f32, y: f32, mut offset: u32) -> i32 {
+    with_chapter(handle) { mut c =>
+        let .Some(l) = c.layout else { return NOT_LAID_OUT }
+        let .Some(m) = c.measured else { return NOT_LAID_OUT }
+        if page >= l.page_count() { return OUT_OF_RANGE }
+        offset = book.offset_at(c.chapter, m, l, page, x, y)
+        OK
+    }
+}
+
+@export("book_range_boxes")
+pub fn c_range_boxes(handle: u64, page: u64, start: u32, end: u32, mut out: [book.Box], mut needed: u64) -> i32 {
+    with_chapter(handle) { mut c =>
+        needed = 0
+        let .Some(l) = c.layout else { return NOT_LAID_OUT }
+        let .Some(m) = c.measured else { return NOT_LAID_OUT }
+        if page >= l.page_count() { return OUT_OF_RANGE }
+        give_all(book.range_boxes(c.chapter, m, l, page, start, end), mut out, mut needed)
+    }
+}
+
+@export("book_anchor_make")
+pub fn c_anchor_make(handle: u64, start: u32, end: u32, mut out: [u8], mut needed: u64) -> i32 {
+    with_chapter(handle) { mut c => give(std.json.encode(c.chapter.anchor_at(start, end)), mut out, mut needed) }
+}
+
+@export("book_anchor_find")
+pub fn c_anchor_find(handle: u64, anchor: [u8], mut place: FoundPlace) -> i32 {
+    let text = std.text.from_utf8_slice(anchor) catch { _ => return MALFORMED }
+    let a = std.json.decode<book.Anchor>(text) catch { _ => return MALFORMED }
+    with_chapter(handle) { mut c =>
+        let p = c.chapter.find_anchor(a)
+        place = FoundPlace { start: p.start, end: p.end, found: match p.found { .Exact => 0, .Moved => 1, .Guess => 2 } }
+        OK
+    }
+}
+
+@export("book_settings_default")
+pub fn c_settings_default(mut out: [u8], mut needed: u64) -> i32 { give(book.Settings.new().to_json(), mut out, mut needed) }
+
+/// Checks saved settings, fills in what is missing and writes them in today's form.
+@export("book_settings_tidy")
+pub fn c_settings_tidy(settings: [u8], mut out: [u8], mut needed: u64) -> i32 {
+    needed = 0
+    let text = std.text.from_utf8_slice(settings) catch { _ => return MALFORMED }
+    let s = try { book.Settings.from_json(text)? } catch { e => return file_code(e) }
+    give(s.to_json(), mut out, mut needed)
+}
+
+@export("book_settings_palette")
+pub fn c_settings_palette(settings: [u8], mut palette: Palette) -> i32 {
+    let text = std.text.from_utf8_slice(settings) catch { _ => return MALFORMED }
+    let s = try { book.Settings.from_json(text)? } catch { e => return file_code(e) }
+    let t = s.current_theme()
+    let highlights: [u32; 8] = [0u32; 8]
+    let count = std.num.min(t.highlights.len(), 8)
+    for i in 0..count { highlights[i] = book.theme_color(t.highlights[i]) }
+    palette = Palette {
+        dark: if t.dark { 1 } else { 0 }, background: book.theme_color(t.background), text: book.theme_color(t.text), secondary: book.theme_color(t.secondary)
+        link: book.theme_color(t.link), selection: book.theme_color(t.selection), highlight_count: count.to_u32(), highlights
+    }
+    OK
+}
+
+@export("book_themes")
+pub fn c_themes(mut out: [u8], mut needed: u64) -> i32 { give(std.json.encode(book.built_in_themes()), mut out, mut needed) }
+
+/// Checks a saved file of positions, bookmarks and highlights, and writes it in today's form.
+@export("book_marks_tidy")
+pub fn c_marks_tidy(marks: [u8], mut out: [u8], mut needed: u64) -> i32 {
+    needed = 0
+    let text = std.text.from_utf8_slice(marks) catch { _ => return MALFORMED }
+    let m = try { book.Marks.from_json(text)? } catch { e => return file_code(e) }
+    give(m.to_json(), mut out, mut needed)
+}

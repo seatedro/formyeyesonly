@@ -1,0 +1,180 @@
+/// Prints what the library makes of a book.
+namespace booktool
+
+priv const USAGE: str = """
+usage: booktool COMMAND BOOK [ARGUMENTS]
+  info BOOK                       metadata, reading order and contents as JSON
+  text BOOK [SECTION]             the text of one section or of all
+  blocks BOOK SECTION             the document model of a section, one block a line
+  pages BOOK SECTION [SETTINGS]   the lines on each page, with made-up character widths
+  check BOOK...                   opens and lays out every section, and prints one line for each book
+  bench BOOK [SETTINGS]           times opening, reading and laying out all of a book
+SETTINGS is a JSON file as the library saves it.
+"""
+
+priv struct Usage {}
+
+priv fn say(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$s\n")? }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, book.Measure.Rough } {
+        try {
+            run(std.os.args())?
+            0
+        } catch {
+            Usage {} => { std.sys.Stdio.eprintln(USAGE); 2 }
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("booktool: $path: $kind"); 1 }
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("booktool: a file is not UTF-8 text"); 1 }
+            std.Overflow { .. } => { std.sys.Stdio.eprintln(USAGE); 2 }
+            book.BookError.NotAnEpub => { std.sys.Stdio.eprintln("booktool: not an EPUB"); 1 }
+            book.BookError.Damaged { reason } => { std.sys.Stdio.eprintln("booktool: damaged: $reason"); 1 }
+            book.BookError.Protected => { std.sys.Stdio.eprintln("booktool: locked with DRM"); 1 }
+            book.BookError.TooLarge => { std.sys.Stdio.eprintln("booktool: too large"); 1 }
+            book.BookError.Missing { path } => { std.sys.Stdio.eprintln("booktool: missing: $path"); 1 }
+            book.FileError.Malformed { reason } => { std.sys.Stdio.eprintln("booktool: bad settings: $reason"); 1 }
+            book.FileError.Newer { version } => { std.sys.Stdio.eprintln("booktool: settings are from newer version $version"); 1 }
+        }
+    }
+}
+
+priv fn read_settings(args: Vec<str>, at: u64) -> book.Settings needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, book.FileError } {
+    if at < args.len() { book.Settings.from_json(std.sys.Fs.read_text(args[at])?)? } else { book.Settings.new() }
+}
+
+priv fn section_arg(args: Vec<str>) -> u64 fails { Usage, std.Malformed, std.Overflow } {
+    if args.len() < 3 { fail Usage {} }
+    std.num.parse_u64(args[2])?
+}
+
+priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, book.Measure } fails { Usage, std.sys.IoError, std.Malformed, std.Overflow, book.BookError, book.FileError } {
+    if args.len() < 2 { fail Usage {} }
+    if args[0] == "check" {
+        for i in 1..args.len() { say(check(args[i])?)? }
+        return
+    }
+    let file = std.sys.Fs.read(args[1])?
+    if args[0] == "bench" { return bench(file, read_settings(args, 2)?)? }
+    let b = book.Book.open(file)?
+    match args[0] {
+        "info" => say(std.json.format_pretty(std.json.encode(b.info)) ?? "")?
+        "text" => {
+            if args.len() > 2 { return say(b.chapter(section_arg(args)?)?.text)? }
+            for i in 0..b.info.sections.len() { say(b.chapter(i)?.text)? }
+        }
+        "blocks" => print_blocks(b.chapter(section_arg(args)?)?)?
+        "pages" => {
+            let ch = b.chapter(section_arg(args)?)?
+            let s = read_settings(args, 3)?
+            let l = book.flow(ch, book.measure(ch, s), s, PHONE)
+            for p in 0..l.page_count() {
+                say("--- page ${p + 1} of ${l.page_count()}")?
+                for line in l.page_lines(p) { say("${ch.text[line.start.to_u64()..line.end.to_u64()]}${if line.hyphen == 1 { "-" } else { "" }}")? }
+            }
+        }
+        _ => fail Usage {}
+    }
+}
+
+/// An iPhone's screen in points.
+priv const PHONE: book.Viewport = book.Viewport { width: 393.0, height: 852.0 }
+
+priv fn print_blocks(ch: book.Chapter) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    say("title: ${ch.title}  language: ${ch.language}  bytes: ${ch.text.len()}  spans: ${ch.spans.len()}  styles: ${ch.styles.len()}")?
+    for b in ch.blocks {
+        let kind = match b.kind { .Paragraph => "p", .Heading => "h${b.level}", .Preformatted => "pre", .Rule => "hr" }
+        let place = if b.cell >= 0 { let c = ch.cells[b.cell.to_u64()]; " cell ${c.row},${c.column}" } else { "" }
+        let depth = "${if b.quote > 0 { " quote ${b.quote}" } else { "" }}${if b.list > 0 { " list ${b.list}" } else { "" }}"
+        say("${b.start}..${b.end} $kind$place$depth ${b.marker} ${ch.text[b.start.to_u64()..b.end.to_u64()]}")?
+    }
+    for l in ch.links { say("link ${l.start}..${l.end}${if l.note { " note" } else { "" }} ${l.path}#${l.fragment}${l.url}")? }
+    for p in ch.pictures { say("picture ${p.at} ${p.path} ${p.width}x${p.height} ${p.alt}")? }
+    for n in ch.notes { say("note ${n.start}..${n.end} ${n.id}")? }
+}
+
+priv fn check(path: str) -> str needs { std.sys.Fs, book.Measure } fails { std.sys.IoError } {
+    let file = std.sys.Fs.read(path)?
+    let s = book.Settings.new()
+    try {
+        let b = book.Book.open(file)?
+        let text: u64 = 0
+        let blocks: u64 = 0
+        let pictures: u64 = 0
+        let tables: u64 = 0
+        let links: u64 = 0
+        let notes: u64 = 0
+        let pages: u64 = 0
+        let dead: u64 = 0
+        for i in 0..b.info.sections.len() {
+            let ch = b.chapter(i)?
+            let l = book.flow(ch, book.measure(ch, s), s, PHONE)
+            text += ch.text.len()
+            blocks += ch.blocks.len()
+            pictures += ch.pictures.len()
+            tables += ch.tables.len()
+            pages += l.page_count()
+            for k in ch.links {
+                links += 1
+                if k.note { notes += 1 }
+                if k.path != "" && b.section_of(k.path) is .None { dead += 1 }
+            }
+        }
+        "ok $path: ${b.info.metadata.title}; sections ${b.info.sections.len()}, contents ${b.info.contents.len()}, text $text, blocks $blocks, pictures $pictures, tables $tables, links $links ($notes notes, $dead outside the spine), pages $pages"
+    } catch { e => "REFUSED $path: $e" }
+}
+
+priv fn milliseconds(ns: u64) -> str {
+    let tenths = ns / 10_000
+    "${tenths / 100}.${(tenths / 10) % 10}${tenths % 10} ms"
+}
+
+/// The middle of nine runs, in nanoseconds.
+priv fn middle(move times: Vec<u64>) -> u64 { times.sort(); times[times.len() / 2] }
+
+priv fn bench(file: Vec<u8>, s: book.Settings) needs { std.sys.Stdio, book.Measure } fails { std.sys.IoError, book.BookError } {
+    let opening: Vec<u64> = []
+    let first: Vec<u64> = []
+    let reading: Vec<u64> = []
+    let measuring: Vec<u64> = []
+    let flowing: Vec<u64> = []
+    let longest: Vec<u64> = []
+    let text: u64 = 0
+    let pages: u64 = 0
+    let bigger = book.Settings { font_size: s.font_size + 2.0, ..s.clone() }
+    for _ in 0..9 {
+        let t0 = std.perf.now_ns()
+        let b = book.Book.open(file)?
+        let t1 = std.perf.now_ns()
+        let start = if b.info.sections.len() > 3 { 3 } else { 0u64 }
+        let one = b.chapter(start)?
+        let _ = book.flow(one, book.measure(one, s), s, PHONE)
+        let t2 = std.perf.now_ns()
+        let chapters: Vec<book.Chapter> = []
+        for i in 0..b.info.sections.len() { chapters.push(b.chapter(i)?) }
+        let t3 = std.perf.now_ns()
+        let measured = [book.measure(ch, bigger) for ch in chapters]
+        let t4 = std.perf.now_ns()
+        text = 0
+        pages = 0
+        let slowest: u64 = 0
+        for i in 0..chapters.len() {
+            let from = std.perf.now_ns()
+            pages += book.flow(chapters[i], measured[i], bigger, PHONE).page_count()
+            slowest = std.num.max(slowest, std.perf.now_ns() - from)
+            text += chapters[i].text.len()
+        }
+        let t5 = std.perf.now_ns()
+        opening.push(t1 - t0)
+        first.push(t2 - t1)
+        reading.push(t3 - t2)
+        measuring.push(t4 - t3)
+        flowing.push(t5 - t4)
+        longest.push(slowest)
+    }
+    say("file ${file.len()} bytes, text $text bytes, $pages pages at ${bigger.font_size} points")?
+    say("open the book                      ${milliseconds(middle(move opening))}")?
+    say("then read and lay out one section  ${milliseconds(middle(move first))}")?
+    say("read every section                 ${milliseconds(middle(move reading))}")?
+    say("new font size: measure all text    ${milliseconds(middle(move measuring))} (made-up widths, not CoreText)")?
+    say("new font size: place all lines     ${milliseconds(middle(move flowing))}")?
+    say("  the slowest section of those     ${milliseconds(middle(move longest))}")?
+}

@@ -1,0 +1,229 @@
+/// What text and blocks look like, in units that survive a change of reading settings.
+namespace book
+
+/// A length: `em` times the reader's font size, plus `frac` of the column's width.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct Len { pub em: f32 = 0.0, pub frac: f32 = 0.0 }
+
+pub fn Len.plus(a: Len, b: Len) -> Len { Len { em: a.em + b.em, frac: a.frac + b.frac } }
+
+pub fn Len.is_zero(l: Len) -> bool { l.em == 0.0 && l.frac == 0.0 }
+
+/// The larger of two margins, which is what is left of them where they meet.
+pub fn Len.larger(a: Len, b: Len) -> Len {
+    if a.em + a.frac * 30.0 >= b.em + b.frac * 30.0 { a } else { b }
+}
+
+pub fn Len.points(l: Len, font_size: f32, column: f32) -> f32 { l.em * font_size + l.frac * column }
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Family { Reader, Serif, Sans, Mono }
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Capitals { AsWritten, Small, All }
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum Align { @std.Json(rename_all: "snake_case") Unset, Start, End, Center, Justify }
+
+/// The look of a run of text. Colours are 0xAARRGGBB, and 0 is none.
+@derive(std.Eq, std.Show, Copy)
+pub struct TextStyle {
+    /// The size over the reader's font size.
+    pub scale: f32 = 1.0
+    pub weight: u32 = 400
+    pub italic: bool = false
+    pub underline: bool = false
+    pub strike: bool = false
+    pub capitals: Capitals = .AsWritten
+    pub family: Family = .Reader
+    /// 1 above the line, -1 below it.
+    pub shift: i32 = 0
+    pub color: u32 = 0
+    pub background: u32 = 0
+}
+
+/// The look of a block. Side margins include those of the blocks around it.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct BlockStyle {
+    pub left: Len = Len {}
+    pub right: Len = Len {}
+    pub before: Len = Len {}
+    pub after: Len = Len {}
+    pub indent: Len = Len {}
+    /// Whether a style sheet set the margins above and below, and the indent.
+    pub spaced: bool = false
+    pub indented: bool = false
+    pub align: Align = .Unset
+    /// Over the font size, or 0 if no style sheet set it.
+    pub line_height: f32 = 0.0
+    pub hyphens: bool = true
+}
+
+@derive(std.Eq, Copy)
+pub enum Display { Inline, Block, Hidden }
+
+@derive(std.Eq, Copy)
+pub enum Marker { Bullet, Decimal, LowerAlpha, UpperAlpha, LowerRoman, UpperRoman, Nothing }
+
+/// The result of the cascade for one element.
+@derive(std.Eq, Copy)
+pub struct Computed {
+    text: TextStyle = TextStyle {}
+    block: BlockStyle = BlockStyle {}
+    display: Display = .Inline
+    preformatted: bool = false
+    marker: Marker = .Bullet
+    break_before: bool = false
+    break_after: bool = false
+    width: Len = Len {}
+    height: Len = Len {}
+}
+
+/// What a child starts with.
+pub fn Computed.inherit(parent: Computed) -> Computed {
+    Computed {
+        text: parent.text
+        block: BlockStyle { indent: parent.block.indent, indented: parent.block.indented, align: parent.block.align, line_height: parent.block.line_height, hyphens: parent.block.hyphens }
+        preformatted: parent.preformatted
+        marker: parent.marker
+    }
+}
+
+@derive(std.Eq, Copy)
+pub enum Unit { Em, Rem, Percent }
+
+/// A CSS length. Pixels and points become `Rem`, with 16 pixels to the reader's font size.
+@derive(std.Eq, Copy)
+pub struct Length { n: f32, unit: Unit }
+
+priv fn Length.to_len(l: Length, scale: f32) -> Len {
+    match l.unit {
+        .Em => Len { em: l.n * scale }
+        .Rem => Len { em: l.n }
+        .Percent => Len { frac: l.n }
+    }
+}
+
+/// One property of a rule, already read.
+@derive(std.Eq, Copy)
+pub enum Decl {
+    FontSize(Length)
+    Weight(u32)
+    Italic(bool)
+    Underline(bool)
+    Strike(bool)
+    Capitals(Capitals)
+    Family(Family)
+    Shift(i32)
+    Color(u32)
+    Background(u32)
+    Align(Align)
+    Indent(Length)
+    LineHeight(Length)
+    Before(Length)
+    After(Length)
+    Left(Length)
+    Right(Length)
+    PadLeft(Length)
+    PadRight(Length)
+    Display(Display)
+    Preformatted(bool)
+    Marker(Marker)
+    Hyphens(bool)
+    BreakBefore(bool)
+    BreakAfter(bool)
+    Width(Length)
+    Height(Length)
+}
+
+/// Applies declarations in order, weakest first. The font size goes first because the rest is
+/// measured in it.
+pub fn Computed.apply(mut c: Computed, decls: Vec<Decl>) {
+    let base = c.text.scale
+    for d in decls {
+        if d is .FontSize(l) {
+            let scale = match l.unit {
+                .Em | .Percent => base * l.n
+                .Rem => l.n
+            }
+            c.text.scale = std.num.clamp(scale, 0.3, 6.0)
+        }
+    }
+    let s = c.text.scale
+    let margin_left = Len {}
+    let margin_right = Len {}
+    let pad_left = Len {}
+    let pad_right = Len {}
+    for d in decls {
+        match d {
+            .FontSize(_) => {}
+            .Weight(w) => { c.text.weight = if w == 1 { std.num.max(c.text.weight, 700) } else { w } }
+            .Italic(on) => { c.text.italic = on }
+            .Underline(on) => { c.text.underline = on }
+            .Strike(on) => { c.text.strike = on }
+            .Capitals(v) => { c.text.capitals = v }
+            .Family(v) => { c.text.family = v }
+            .Shift(v) => { c.text.shift = v }
+            .Color(v) => { c.text.color = v }
+            .Background(v) => { c.text.background = v }
+            .Align(v) => { c.block.align = v }
+            .Indent(l) => { c.block.indent = l.to_len(s); c.block.indented = true }
+            .LineHeight(l) => { c.block.line_height = if l.n <= 0.0 { 0.0 } else if l.unit is .Rem { l.n / s } else { l.n } }
+            .Before(l) => { c.block.before = l.to_len(s); c.block.spaced = true }
+            .After(l) => { c.block.after = l.to_len(s); c.block.spaced = true }
+            .Left(l) => { margin_left = l.to_len(s) }
+            .Right(l) => { margin_right = l.to_len(s) }
+            .PadLeft(l) => { pad_left = l.to_len(s) }
+            .PadRight(l) => { pad_right = l.to_len(s) }
+            .Display(v) => { c.display = v }
+            .Preformatted(on) => { c.preformatted = on }
+            .Marker(v) => { c.marker = v }
+            .Hyphens(on) => { c.block.hyphens = on }
+            .BreakBefore(on) => { c.break_before = on }
+            .BreakAfter(on) => { c.break_after = on }
+            .Width(l) => { c.width = l.to_len(s) }
+            .Height(l) => { c.height = l.to_len(s) }
+        }
+    }
+    c.block.left = margin_left.plus(pad_left)
+    c.block.right = margin_right.plus(pad_right)
+}
+
+/// How each element looks if the book says nothing.
+pub const DEFAULT_CSS: str = """
+html, body, div, p, section, article, aside, header, footer, main, nav, figure, figcaption, address,
+hgroup, details, summary, center, form, fieldset, legend, dl, dt, dd, ul, ol, li, blockquote, pre, hr,
+h1, h2, h3, h4, h5, h6, table, caption, thead, tbody, tfoot, tr, td, th, title { display: block }
+head, script, style, template, select, textarea, datalist, colgroup, col { display: none }
+h1 { font-size: 1.6em; margin: 1.5em 0 1em }
+h2 { font-size: 1.4em; margin: 1.5em 0 0.8em }
+h3 { font-size: 1.2em; margin: 1.3em 0 0.6em }
+h4, h5, h6 { font-size: 1em; margin: 1.2em 0 0.5em }
+h1, h2, h3, h4, h5, h6 { font-weight: bold; text-align: left; text-indent: 0; hyphens: none }
+blockquote { margin: 1em 2em }
+figure { margin: 1em 0; text-indent: 0 }
+figcaption, caption { font-size: 0.9em; text-align: center; text-indent: 0; margin: 0.5em 0 }
+ul, ol { margin: 0.5em 0; padding-left: 1.6em; text-indent: 0 }
+ul { list-style-type: disc }
+ol { list-style-type: decimal }
+li, dt, dd, td, th { text-indent: 0 }
+dt { font-weight: bold }
+dd { margin-left: 1.6em }
+th { font-weight: bold; text-align: left }
+td { text-align: left }
+table { margin: 1em 0 }
+pre { font-family: monospace; font-size: 0.85em; white-space: pre; margin: 1em 0; text-align: left; text-indent: 0; hyphens: none }
+code, kbd, samp, tt { font-family: monospace; font-size: 0.9em }
+hr { margin: 1em 0 }
+b, strong { font-weight: bold }
+i, em, cite, dfn, var { font-style: italic }
+u, ins { text-decoration: underline }
+s, del, strike { text-decoration: line-through }
+sup { vertical-align: super; font-size: 0.7em }
+sub { vertical-align: sub; font-size: 0.7em }
+small { font-size: 0.85em }
+big { font-size: 1.2em }
+rt { font-size: 0.6em }
+center { text-align: center }
+address { font-style: italic }
+"""

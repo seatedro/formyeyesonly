@@ -1,0 +1,633 @@
+/// The document model: one file of a book as plain text, with everything else pointing into that text.
+///
+/// The text depends on the book alone, never on the reading settings, so an offset into it is a lasting
+/// position. Offsets count UTF-8 bytes. Blocks are separated by a newline, `<br>` is a newline inside a
+/// block, and a picture is one U+FFFC.
+namespace book
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum Kind { @std.Json(rename_all: "snake_case") Paragraph, Heading, Preformatted, Rule }
+
+@derive(std.Json)
+pub struct Block {
+    pub kind: Kind
+    /// 1 to 6 for a heading, else 0.
+    pub level: u32
+    pub start: u32
+    pub end: u32
+    /// How many quotes and lists it sits in.
+    pub quote: u32
+    pub list: u32
+    /// The bullet or number to show in front of it, or "".
+    pub marker: str
+    /// An index into `cells`, or -1.
+    pub cell: i32
+    pub break_before: bool
+    /// The look with the book's own style sheets, and without them.
+    pub style: BlockStyle
+    pub plain: BlockStyle
+}
+
+/// A run of text with one look. `style` and `plain` index `Chapter.styles`.
+@derive(Copy)
+pub struct Span { pub start: u32, pub end: u32, pub style: u32, pub plain: u32 }
+
+@derive(std.Json)
+pub struct Link {
+    pub start: u32
+    pub end: u32
+    /// A path in the book and an id in it, or "" for a web link.
+    pub path: str
+    pub fragment: str
+    pub url: str
+    /// Whether it leads to a note, which an app can show in place.
+    pub note: bool
+}
+
+@derive(std.Json)
+pub struct Picture {
+    pub at: u32
+    pub path: str
+    pub alt: str
+    /// In pixels, or 0 if unknown.
+    pub width: u32
+    pub height: u32
+    /// The size the book asks for, or zero.
+    pub wanted_width: Len
+    pub wanted_height: Len
+}
+
+/// A table holds the blocks `first..end`.
+@derive(std.Json, Copy)
+pub struct Table { pub first: u32, pub end: u32, pub rows: u32, pub columns: u32 }
+
+@derive(std.Json, Copy)
+pub struct Cell { pub table: u32, pub row: u32, pub column: u32, pub columns: u32, pub header: bool }
+
+@derive(std.Json)
+pub struct Note { pub id: str, pub start: u32, pub end: u32 }
+
+pub struct Chapter {
+    pub section: u32
+    pub path: str
+    pub title: str
+    pub language: str
+    pub text: str
+    pub blocks: Vec<Block>
+    pub spans: Vec<Span>
+    pub styles: Vec<TextStyle>
+    pub links: Vec<Link>
+    pub pictures: Vec<Picture>
+    pub tables: Vec<Table>
+    pub cells: Vec<Cell>
+    pub notes: Vec<Note>
+    priv anchors: Names
+}
+
+/// What an element passes down to what is inside it.
+@derive(Copy)
+priv struct Inside {
+    style: Computed = Computed {}
+    plain: Computed = Computed {}
+    left: Len = Len {}
+    right: Len = Len {}
+    plain_left: Len = Len {}
+    plain_right: Len = Len {}
+    level: u32 = 0
+    quote: u32 = 0
+    list: u32 = 0
+    cell: i32 = -1
+    /// Whether rows and cells found here belong to a table laid out as a grid.
+    grid: bool = false
+    note: bool = false
+}
+
+priv struct Builder {
+    ch: Chapter
+    sheet: Sheet
+    plain_sheet: Sheet
+    /// Whether the last block still takes text.
+    open: bool
+    space: bool
+    space_has_newline: bool
+    /// What the pending space is inside of: in `one <b>two</b>` it isn't bold.
+    space_inside: Inside
+    before: Len
+    plain_before: Len
+    page_break: bool
+    marker: str
+    /// The next number of each open list.
+    counters: Vec<i64>
+    row: u32
+    column: u32
+    /// For each column, how many more rows a cell from above covers it.
+    covered: Vec<u32>
+}
+
+priv const PICTURE: str = "\u{fffc}"
+
+priv fn Builder.next_offset(b: Builder) -> u32 {
+    let n = b.ch.text.len()
+    if b.open || n == 0 { n.to_u32() } else { n.to_u32() + 1 }
+}
+
+priv fn Builder.close_block(mut b: Builder) {
+    if b.open { b.ch.blocks[b.ch.blocks.len() - 1].end = b.ch.text.len().to_u32() }
+    b.open = false
+    b.space = false
+    b.space_has_newline = false
+}
+
+priv fn Builder.open_block(mut b: Builder, at: Inside, kind: Kind) {
+    if b.ch.blocks.len() > 0 { b.ch.text.push_byte('\n') }
+    let start = b.ch.text.len().to_u32()
+    let style = BlockStyle { left: at.left, right: at.right, before: b.before, after: Len {}, ..at.style.block }
+    let plain = BlockStyle { left: at.plain_left, right: at.plain_right, before: b.plain_before, after: Len {}, ..at.plain.block }
+    b.ch.blocks.push(Block {
+        kind, level: at.level, start, end: start, quote: at.quote, list: at.list, marker: std.mem.take(mut b.marker), cell: at.cell
+        break_before: b.page_break, style, plain
+    })
+    b.before = Len {}
+    b.plain_before = Len {}
+    b.page_break = false
+    b.open = true
+    b.space = false
+    b.space_has_newline = false
+}
+
+/// The index of a look, adding it if it is new.
+priv fn Builder.style_index(mut b: Builder, s: TextStyle) -> u32 {
+    let n = b.ch.styles.len()
+    let oldest = if n > 64 { n - 64 } else { 0 }
+    let i = n
+    while i > oldest {
+        i -= 1
+        if b.ch.styles[i] == s { return i.to_u32() }
+    }
+    b.ch.styles.push(s)
+    n.to_u32()
+}
+
+/// Gives the text from `start` to the end the look of `at`.
+priv fn Builder.cover(mut b: Builder, start: u64, at: Inside) {
+    let end = b.ch.text.len().to_u32()
+    let style = b.style_index(at.style.text)
+    let plain = b.style_index(at.plain.text)
+    let n = b.ch.spans.len()
+    if n > 0 {
+        let last = b.ch.spans[n - 1]
+        if last.style == style && last.plain == plain && last.end.to_u64() == start {
+            b.ch.spans[n - 1].end = end
+            return
+        }
+    }
+    b.ch.spans.push(Span { start: start.to_u32(), end, style, plain })
+}
+
+priv fn Builder.make_room(mut b: Builder, at: Inside) {
+    if b.open { return }
+    b.open_block(at, if at.style.preformatted { .Preformatted } else if at.level > 0 { .Heading } else { .Paragraph })
+}
+
+priv fn is_collapsible(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 0x0c }
+
+/// Adds a run of text, with white space collapsed as in HTML.
+priv fn Builder.add_text(mut b: Builder, text: str, at: Inside) {
+    let raw: [u8] = text
+    if at.style.preformatted {
+        if raw.len() == 0 { return }
+        b.make_room(at)
+        let from = b.ch.text.len()
+        let clean = text.replace("\r\n", "\n").replace("\t", "    ")
+        // A line break right after <pre> is not part of the text.
+        if from.to_u32() == b.ch.blocks[b.ch.blocks.len() - 1].start && clean.starts_with("\n") { clean = clean[1..clean.len()].clone() }
+        b.ch.text.push(clean)
+        if b.ch.text.len() > from { b.cover(from, at) }
+        return
+    }
+    let i: u64 = 0
+    while i < raw.len() {
+        if is_collapsible(raw[i]) {
+            if !b.space { b.space_inside = at }
+            b.space = true
+            if raw[i] == '\n' { b.space_has_newline = true }
+            i += 1
+            continue
+        }
+        let from = i
+        while i < raw.len() && !is_collapsible(raw[i]) { i += 1 }
+        b.make_room(at)
+        let start = b.ch.text.len()
+        if b.space {
+            let inside = b.space_inside
+            let first = start.to_u32() == b.ch.blocks[b.ch.blocks.len() - 1].start || b.ch.text.byte(start - 1) == '\n'
+            // Japanese and Chinese are written without spaces, so a line break in the file isn't one.
+            let joined = b.space_has_newline && start > 0 && raw[from] >= 0xe3 && ends_wide(b.ch.text) && is_wide(std.text.scalar_at(text, from))
+            if !first && !joined {
+                b.ch.text.push_byte(' ')
+                b.cover(start, inside)
+                start += 1
+            }
+            b.space = false
+            b.space_has_newline = false
+        }
+        b.ch.text.push(text[from..i])
+        b.cover(start, at)
+    }
+}
+
+priv fn ends_wide(text: str) -> bool {
+    let n = text.len()
+    n > 0 && text.byte(n - 1) >= 0x80 && is_wide(std.text.scalar_at(text, std.text.char_start_before(text, n)))
+}
+
+priv fn Builder.add_picture(mut b: Builder, mut book: Book, href: str, alt: str, width: Len, height: Len, at: Inside) {
+    let target = resolve(b.ch.path, href)
+    if target is .Inside { path, .. } {
+        let (w, h) = book.image_size(path)
+        if w > 0 {
+            b.add_text("", at)
+            b.make_room(at)
+            let start = b.ch.text.len()
+            if b.space && start.to_u32() > b.ch.blocks[b.ch.blocks.len() - 1].start { b.ch.text.push_byte(' ') }
+            b.space = false
+            b.ch.pictures.push(Picture { at: b.ch.text.len().to_u32(), path: path.clone(), alt: alt.clone(), width: w, height: h, wanted_width: width, wanted_height: height })
+            b.ch.text.push(PICTURE)
+            b.cover(start, at)
+            return
+        }
+    }
+    // Remote, missing and unreadable pictures leave their description.
+    if alt.trim() != "" { b.add_text("[$alt]", at) }
+}
+
+priv fn roman(n: i64) -> str {
+    if n < 1 || n > 3999 { return "$n" }
+    let out = ""
+    let rest = n
+    for (value, digits) in [(1000i64, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")] {
+        while rest >= value { out.push(digits); rest -= value }
+    }
+    out
+}
+
+priv fn letters(n: i64) -> str {
+    if n < 1 { return "$n" }
+    let reversed: Vec<u8> = []
+    let rest = n
+    while rest > 0 {
+        rest -= 1
+        reversed.push('a' + (rest % 26).to_u8())
+        rest = rest / 26
+    }
+    reversed.reverse()
+    std.text.from_utf8_lossy(reversed)
+}
+
+priv fn upper(s: str) -> str {
+    let out = ""
+    for c in std.bytes.of_str(s) { out.push_byte(if c >= 'a' && c <= 'z' { c - 32 } else { c }) }
+    out
+}
+
+priv fn marker_text(m: Marker, n: i64) -> str {
+    match m {
+        .Bullet => "\u{2022}"
+        .Decimal => "$n."
+        .LowerAlpha => "${letters(n)}."
+        .UpperAlpha => "${upper(letters(n))}."
+        .LowerRoman => "${roman(n)}."
+        .UpperRoman => "${upper(roman(n))}."
+        .Nothing => ""
+    }
+}
+
+priv fn number_attr(d: Dom, id: u32, name: str, fallback: i64) -> i64 {
+    if d.attr(id, name) is .Some(v) { std.num.clamp(std.text.parse_i64(v.to_owned().trim()) ?? fallback, -1_000_000, 1_000_000) } else { fallback }
+}
+
+/// The most cells in a row of the table `id`, leaving out tables inside it.
+priv fn count_columns(d: Dom, id: u32) -> u32 {
+    let most: i64 = 0
+    for at in id + 1..d.subtree_end(id) {
+        if d.name(at) != "tr" { continue }
+        let count: i64 = 0
+        for cell in d.children(at) { if d.name(cell) == "td" || d.name(cell) == "th" { count += std.num.clamp(number_attr(d, cell, "colspan", 1), 1, 100) } }
+        most = std.num.max(most, count)
+    }
+    std.num.min(most, 1000).to_u32()
+}
+
+priv fn is_note(d: Dom, id: u32) -> bool {
+    let kind = d.attr_or(id, "epub:type")
+    let role = d.attr_or(id, "role")
+    has_word(kind, "footnote") || has_word(kind, "endnote") || has_word(kind, "rearnote") || has_word(kind, "note") || role == "doc-footnote" || role == "doc-endnote"
+}
+
+priv fn is_note_link(d: Dom, id: u32, ch: Chapter, start: u32, end: u32, fragment: str) -> bool {
+    if d.attr_has(id, "epub:type", "noteref") || d.attr_or(id, "role") == "doc-noteref" { return true }
+    if d.attr_has(id, "epub:type", "backlink") || d.attr_or(id, "role") == "doc-backlink" { return false }
+    if end - start > 6 { return false }
+    // Older books only raise the number, put it in brackets, or say so in the link.
+    let first = ch.text.byte(start.to_u64())
+    let raised = ch.spans.len() > 0 && ch.styles[ch.spans[ch.spans.len() - 1].style.to_u64()].shift == 1
+    if raised || first == '[' || first == '*' { return true }
+    let name = lower(fragment)
+    is_digit(first.to_u32()) && (name.contains("note") || name.starts_with("fn")) && !name.contains("ref") && !name.contains("back")
+}
+
+priv fn Builder.walk(mut b: Builder, mut book: Book, d: Dom, id: u32, outside: Inside) {
+    let node = d.nodes[id.to_u64()]
+    if node.name == "" {
+        b.add_text(d.text[node.from.to_u64()..node.to.to_u64()], outside)
+        return
+    }
+    let name = d.name(id)
+    let at = Inside { style: outside.style.inherit(), plain: outside.plain.inherit(), ..outside }
+    at.style.apply(b.sheet.decls_for(d, id, true))
+    at.plain.apply(b.plain_sheet.decls_for(d, id, false))
+    let note = is_note(d, id)
+    // Notes are often hidden because the reading system is meant to show them in a popover.
+    if !note && (at.style.display is .Hidden || at.plain.display is .Hidden || d.attr(id, "hidden") is .Some) { return }
+    if d.attr_has(id, "epub:type", "pagebreak") || d.attr_or(id, "role") == "doc-pagebreak" {
+        b.ch.anchors.add(d.attr_or(id, "id"), b.next_offset())
+        return
+    }
+
+    let is_block = at.style.display is .Block || (note && at.style.display is .Hidden)
+    if is_block {
+        b.close_block()
+        b.before = b.before.larger(at.style.block.before)
+        b.plain_before = b.plain_before.larger(at.plain.block.before)
+        if at.style.break_before { b.page_break = true }
+    }
+    // The margins of the page are the reader's to set, so those of the body are left out.
+    if is_block && name != "body" && name != "html" {
+        at.left = at.left.plus(at.style.block.left)
+        at.right = at.right.plus(at.style.block.right)
+        at.plain_left = at.plain_left.plus(at.plain.block.left)
+        at.plain_right = at.plain_right.plus(at.plain.block.right)
+    }
+    let blocks_before = b.ch.blocks.len()
+    let start = b.next_offset()
+    if d.attr(id, "id") is .Some(v) { b.ch.anchors.add(v.to_owned(), start) }
+    if name == "a" { if d.attr(id, "name") is .Some(v) { b.ch.anchors.add(v.to_owned(), start) } }
+    if note { at.note = true }
+
+    match name {
+        "br" => {
+            if b.open {
+                b.space = false
+                let from = b.ch.text.len()
+                b.ch.text.push_byte('\n')
+                b.cover(from, at)
+            }
+        }
+        "hr" => { b.open_block(at, .Rule); b.close_block() }
+        "img" => {
+            let width = if at.style.width.is_zero() { attr_size(d, id, "width") } else { at.style.width }
+            let height = if at.style.height.is_zero() { attr_size(d, id, "height") } else { at.style.height }
+            b.add_picture(mut book, d.attr_or(id, "src"), d.attr_or(id, "alt"), width, height, at)
+        }
+        "svg" => {
+            if d.find(id, "image") is .Some(inner) {
+                let href = d.attr_or(inner, "xlink:href")
+                if href == "" { href = d.attr_or(inner, "href") }
+                b.add_picture(mut book, href, drawing_name(d, id), at.style.width, Len {}, at)
+            } else if drawing_name(d, id) != "" {
+                b.add_text("[${drawing_name(d, id)}]", at)
+            }
+        }
+        "math" => {
+            let words = d.attr_or(id, "alttext")
+            if words != "" { b.add_text(words, at) } else { b.walk_children(mut book, d, id, at) }
+        }
+        "rt" => {
+            let has_brackets = d.child(d.nodes[id.to_u64()].parent, "rp") is .Some
+            if !has_brackets { b.add_text("(", at) }
+            b.walk_children(mut book, d, id, at)
+            if !has_brackets { b.add_text(")", at) }
+        }
+        "switch" => {
+            if d.child(id, "default") is .Some(inner) { b.walk_children(mut book, d, inner, at) }
+        }
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            at.level = (name.to_owned().byte(1) - '0').to_u32()
+            b.walk_children(mut book, d, id, at)
+        }
+        "blockquote" => { at.quote += 1; b.walk_children(mut book, d, id, at) }
+        "ul" | "ol" => {
+            at.list += 1
+            b.counters.push(number_attr(d, id, "start", 1))
+            b.walk_children(mut book, d, id, at)
+            let _ = b.counters.try_pop()
+        }
+        "li" => {
+            let top = b.counters.len()
+            if top > 0 {
+                let n = number_attr(d, id, "value", b.counters[top - 1])
+                b.counters[top - 1] = n + 1
+                b.marker = marker_text(at.style.marker, n)
+            }
+            b.walk_children(mut book, d, id, at)
+            b.marker = ""
+        }
+        "a" => {
+            let target = if d.attr(id, "href") is .Some(v) { resolve(b.ch.path, v.to_owned()) } else { Target.Refused }
+            if !(target is .Refused) && !at.style.text.underline { at.plain.text.underline = false }
+            b.walk_children(mut book, d, id, at)
+            let end = b.ch.text.len().to_u32()
+            if end > start && b.ch.text.byte(start.to_u64()) == ' ' { start += 1 }
+            if end > start {
+                match target {
+                    .Inside { path, fragment } => {
+                        let is_ref = fragment != "" && !at.note && is_note_link(d, id, b.ch, start, end, fragment)
+                        b.ch.links.push(Link { start, end, path: path.clone(), fragment: fragment.clone(), url: "", note: is_ref })
+                    }
+                    .Web { url } => b.ch.links.push(Link { start, end, path: "", fragment: "", url: url.clone(), note: false })
+                    .Refused => {}
+                }
+            }
+        }
+        "table" => {
+            let columns = count_columns(d, id)
+            at.grid = columns > 1 && columns <= 24 && at.cell < 0
+            if at.grid {
+                b.row = 0
+                b.covered = Vec.filled<u32>(columns.to_u64(), 0)
+                b.ch.tables.push(Table { first: blocks_before.to_u32(), end: 0, rows: 0, columns })
+                let index = b.ch.tables.len() - 1
+                b.walk_children(mut book, d, id, at)
+                b.close_block()
+                b.ch.tables[index].end = b.ch.blocks.len().to_u32()
+                b.ch.tables[index].rows = b.row
+            } else {
+                b.walk_children(mut book, d, id, at)
+            }
+        }
+        "tr" => {
+            b.column = 0
+            b.walk_children(mut book, d, id, at)
+            if at.grid {
+                b.row += 1
+                for i in 0..b.covered.len() { if b.covered[i] > 0 { b.covered[i] -= 1 } }
+            }
+        }
+        "td" | "th" => {
+            if at.grid && at.cell < 0 { at.cell = b.open_cell(d, id) }
+            b.walk_children(mut book, d, id, at)
+        }
+        _ => b.walk_children(mut book, d, id, at)
+    }
+
+    if is_block {
+        b.close_block()
+        if at.style.break_after { b.page_break = true }
+        let n = b.ch.blocks.len()
+        if n > blocks_before {
+            b.ch.blocks[n - 1].style.after = b.ch.blocks[n - 1].style.after.larger(at.style.block.after)
+            b.ch.blocks[n - 1].plain.after = b.ch.blocks[n - 1].plain.after.larger(at.plain.block.after)
+        }
+    }
+    if note {
+        let end = b.ch.text.len().to_u32()
+        if end > start { b.ch.notes.push(Note { id: d.attr_or(id, "id"), start, end }) }
+    }
+}
+
+priv fn Builder.walk_children(mut b: Builder, mut book: Book, d: Dom, id: u32, at: Inside) {
+    let child = d.nodes[id.to_u64()].first_child
+    while child != NONE {
+        b.walk(mut book, d, child, at)
+        child = d.nodes[child.to_u64()].next
+    }
+}
+
+/// Places the next cell of the row, to the right of what earlier rows still cover.
+priv fn Builder.open_cell(mut b: Builder, d: Dom, id: u32) -> i32 {
+    let columns = b.covered.len().to_u32()
+    while b.column < columns && b.covered[b.column.to_u64()] > 0 { b.column += 1 }
+    if b.column >= columns { b.column = columns - 1 }
+    let wide = std.num.clamp(number_attr(d, id, "colspan", 1), 1, (columns - b.column).to_i64()).to_u32()
+    let tall = std.num.clamp(number_attr(d, id, "rowspan", 1), 1, 1000).to_u32()
+    for i in b.column..b.column + wide { b.covered[i.to_u64()] = std.num.max(b.covered[i.to_u64()], tall) }
+    b.ch.cells.push(Cell { table: b.ch.tables.len().to_u32() - 1, row: b.row, column: b.column, columns: wide, header: d.name(id) == "th" })
+    b.column += wide
+    b.ch.cells.len().to_i32() - 1
+}
+
+priv fn attr_size(d: Dom, id: u32, name: str) -> Len {
+    let v = d.attr_or(id, name).trim()
+    if v.ends_with("%") {
+        return Len { frac: (std.num.parse_f64(v[0..v.len() - 1].clone()) ?? 0.0).to_f32() / 100.0 }
+    }
+    Len {}
+}
+
+/// What a drawing says it shows.
+priv fn drawing_name(d: Dom, id: u32) -> str {
+    let label = d.attr_or(id, "aria-label")
+    if label != "" { return label }
+    if d.find(id, "title") is .Some(t) { d.text_of(t) } else { "" }
+}
+
+priv fn Book.add_sheet(b: Book, mut sheet: Sheet, css: str, path: str, depth: u64, mut left: u64) {
+    if depth > 4 || css.len() > left { return }
+    left -= css.len()
+    // An import counts as if it stood before the rest, so it is read first.
+    let probe = Sheet.new()
+    for href in probe.add(css, true) {
+        if resolve(path, href) is .Inside { path: imported, .. } {
+            try { b.add_sheet(mut sheet, b.text(imported)?, imported, depth + 1, mut left) } catch { _ => {} }
+        }
+    }
+    let _ = sheet.add(css, true)
+}
+
+/// Reads one file of the reading order into the document model.
+pub fn Book.chapter(mut b: Book, section: u64) -> Chapter fails { BookError } {
+    if section >= b.info.sections.len() { fail BookError.Missing { path: "section $section" } }
+    let path = b.info.sections[section].path.clone()
+    let ch = Chapter {
+        section: section.to_u32(), path: path.clone(), title: "", language: "", text: "", blocks: [], spans: [], styles: [], links: []
+        pictures: [], tables: [], cells: [], notes: [], anchors: Names.new()
+    }
+    if b.info.metadata.languages.len() > 0 { ch.language = b.info.metadata.languages[0].clone() }
+    let plain_sheet = Sheet.new()
+    let _ = plain_sheet.add(DEFAULT_CSS, false)
+    plain_sheet.seal()
+    let sheet = Sheet.new()
+    let _ = sheet.add(DEFAULT_CSS, false)
+
+    let source = if is_markup(b.info.sections[section].media_type) { b.text(path)? } else { "<img src=\"#\"/>" }
+    let d = Dom.parse(source, .Xhtml)?
+    let css_left = MAX_TEXT_BYTES / 4
+    for id in 1..d.nodes.len().to_u32() {
+        let name = d.name(id)
+        if name == "link" && d.attr_has(id, "rel", "stylesheet") && !d.attr_has(id, "rel", "alternate") && media_applies(d.attr_or(id, "media")) {
+            if resolve(path, d.attr_or(id, "href")) is .Inside { path: css_path, .. } {
+                try { b.add_sheet(mut sheet, b.text(css_path)?, css_path, 0, mut css_left) } catch { _ => {} }
+            }
+        } else if name == "style" && media_applies(d.attr_or(id, "media")) {
+            let first = d.nodes[id.to_u64()].first_child
+            if first != NONE {
+                let node = d.nodes[first.to_u64()]
+                b.add_sheet(mut sheet, d.text[node.from.to_u64()..node.to.to_u64()].clone(), path, 0, mut css_left)
+            }
+        } else if name == "title" && ch.title == "" {
+            ch.title = d.text_of(id)
+        } else if name == "html" {
+            let language = d.attr_or(id, "xml:lang")
+            if language == "" { language = d.attr_or(id, "lang") }
+            if language != "" { ch.language = language }
+        }
+    }
+    sheet.seal()
+
+    let builder = Builder {
+        ch, sheet, plain_sheet, open: false, space: false, space_has_newline: false, space_inside: Inside {}, before: Len {}, plain_before: Len {}, page_break: false
+        marker: "", counters: [], row: 0, column: 0, covered: []
+    }
+    let body = d.find(0, "body") ?? 0
+    if body == 0 { builder.walk_children(mut b, d, 0, Inside {}) } else { builder.walk(mut b, d, body, Inside {}) }
+    builder.close_block()
+    let Builder { ch: done, .. } = move builder
+    done.anchors.seal()
+    done
+}
+
+/// Where the element with this id starts, for links and the table of contents.
+pub fn Chapter.anchor(ch: Chapter, fragment: str) -> Option<u32> {
+    if fragment == "" { return .Some(0) }
+    .Some(std.num.min(ch.anchors.find(fragment)?, ch.text.len().to_u32()))
+}
+
+/// The text a note link leads to, from its start to its end.
+pub fn Chapter.note(ch: Chapter, fragment: str) -> Option<(u32, u32)> {
+    for n in ch.notes { if n.id == fragment { return .Some((n.start, n.end)) } }
+    let at = ch.anchor(fragment)?
+    let block = ch.block_at(at)?
+    .Some((ch.blocks[block].start, ch.blocks[block].end))
+}
+
+/// The block that holds an offset, or the last one before it.
+pub fn Chapter.block_at(ch: Chapter, offset: u32) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = ch.blocks.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if ch.blocks[mid].start <= offset { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { .None } else { .Some(lo - 1) }
+}
+
+@derive(std.Json)
+priv struct Model { title: str, language: str, blocks: Vec<Block>, links: Vec<Link>, pictures: Vec<Picture>, tables: Vec<Table>, cells: Vec<Cell>, notes: Vec<Note> }
+
+/// Everything but the text and its fonts, as JSON: for accessibility, links and pictures.
+pub fn Chapter.model_json(ch: Chapter) -> str {
+    std.json.encode(Model {
+        title: ch.title.clone(), language: ch.language.clone(), blocks: ch.blocks.clone(), links: ch.links.clone(), pictures: ch.pictures.clone()
+        tables: ch.tables.clone(), cells: ch.cells.clone(), notes: ch.notes.clone()
+    })
+}

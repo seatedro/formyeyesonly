@@ -1,0 +1,807 @@
+/// Breaking a chapter into lines, and lines into pages.
+///
+/// There are two steps. [[measure]] asks for the width of all text, which is slow and only needed again
+/// when a font setting changes. [[flow]] places lines, which is fast and answers everything else: margins,
+/// columns, line height, the size of the window.
+namespace book
+
+/// The space for one page, in points.
+@repr(C) @derive(std.Eq, std.Show, Copy)
+pub struct Viewport { pub width: f32, pub height: f32 }
+
+/// A run of text with one font. `hyphen` is the width of a hyphen in it.
+@derive(Copy)
+pub struct Run { pub start: u32, pub end: u32, pub style: TextStyle, pub font: Font, pub metrics: Metrics, pub hyphen: f32 }
+
+pub struct Measured {
+    pub runs: Vec<Run>
+    /// A width for each byte of the chapter's text; 0 inside a character.
+    pub advances: Vec<f32>
+    priv key: Vec<f32>
+    priv family: str
+}
+
+/// One line of text, a picture with nothing beside it, or a rule. Positions are on its page.
+@repr(C) @derive(std.Eq, std.Show, Copy)
+pub struct Line {
+    /// The text it shows. Spaces at the end are left out.
+    pub start: u32
+    pub end: u32
+    pub block: u32
+    /// Its column on the page, from 0.
+    pub column: u32
+    pub x: f32
+    pub top: f32
+    pub baseline: f32
+    pub width: f32
+    pub height: f32
+    /// Added to every space to fill the line.
+    pub space: f32
+    /// 1 if a hyphen is drawn at the end.
+    pub hyphen: u32
+}
+
+pub struct Layout {
+    pub lines: Vec<Line>
+    /// The first line of each page, and then the number of lines.
+    pub pages: Vec<u32>
+    pub columns: u32
+    pub column_width: f32
+    pub column_height: f32
+    pub gap: f32
+    /// The height of the page: the window's, or in scroll mode all of the chapter's.
+    pub height: f32
+    /// How wide each picture of the chapter is shown.
+    pub picture_widths: Vec<f32>
+}
+
+pub fn Layout.page_count(l: Layout) -> u64 { l.pages.len() - 1 }
+
+// Measuring
+
+/// The look of a run once the reader's settings are applied.
+priv fn chosen_style(book_look: TextStyle, plain: TextStyle, mode: BookStyle) -> TextStyle {
+    match mode {
+        .Keep => book_look
+        .Blend => TextStyle { color: 0, background: 0, family: if book_look.family is .Mono { .Mono } else { .Reader }, ..book_look }
+        .Ignore => plain
+    }
+}
+
+priv fn font_for(s: TextStyle, settings: Settings) -> Font {
+    let weight = if s.weight == 400 { settings.font_weight } else if s.weight > 400 { std.num.max(s.weight, settings.font_weight + 300) } else { std.num.min(s.weight, settings.font_weight) }
+    let flags: u32 = if s.italic { ITALIC } else { 0 }
+    if s.capitals is .Small { flags |= SMALL_CAPITALS }
+    if s.capitals is .All { flags |= ALL_CAPITALS }
+    Font {
+        size: settings.font_size * s.scale
+        weight: std.num.min(weight, 900)
+        family: match s.family { .Reader => 0, .Serif => 1, .Sans => 2, .Mono => 3 }
+        flags
+    }
+}
+
+priv fn measure_key(s: Settings) -> Vec<f32> {
+    let mode: f32 = match s.book_style { .Keep => 0.0, .Blend => 1.0, .Ignore => 2.0 }
+    [s.font_size, s.font_weight.to_f32(), s.letter_spacing, s.word_spacing, mode]
+}
+
+/// Whether `m` still holds under these settings, so that [[flow]] is enough.
+pub fn Measured.fits(m: Measured, settings: Settings) -> bool {
+    m.family == settings.font_family && m.key == measure_key(settings)
+}
+
+/// A width or height from the host, or 0 if it isn't a sensible one.
+priv fn sound(n: f32) -> f32 { if n >= 0.0 && n < 100_000.0 { n } else { 0.0 } }
+
+/// Measures all text of a chapter.
+pub fn measure(ch: Chapter, settings: Settings) -> Measured needs { Measure } {
+    let runs: Vec<Run> = []
+    for s in ch.spans {
+        let style = chosen_style(ch.styles[s.style.to_u64()], ch.styles[s.plain.to_u64()], settings.book_style)
+        let font = font_for(style, settings)
+        let n = runs.len()
+        if n > 0 && runs[n - 1].end == s.start && runs[n - 1].style == style {
+            runs[n - 1].end = s.end
+        } else {
+            runs.push(Run { start: s.start, end: s.end, style, font, metrics: Metrics { ascent: 0.0, descent: 0.0 }, hyphen: 0.0 })
+        }
+    }
+    let advances = Vec.filled<f32>(ch.text.len(), 0.0)
+    let bytes: [u8] = ch.text
+    for i in 0..runs.len() {
+        let r = runs[i]
+        let from = r.start.to_u64()
+        let to = r.end.to_u64()
+        if i > 0 && runs[i - 1].font == r.font {
+            runs[i].metrics = runs[i - 1].metrics
+            runs[i].hyphen = runs[i - 1].hyphen
+        } else {
+            let m = Measure.metrics(r.font)
+            runs[i].metrics = Metrics { ascent: sound(m.ascent), descent: sound(m.descent) }
+            let hyphen: [f32; 1] = [0.0]
+            Measure.advances("-", r.font, mut hyphen)
+            runs[i].hyphen = sound(hyphen[0])
+        }
+        // Blood 0.0.24 refuses to build a slice passed to a layer with parameters, so these two calls copy.
+        Measure.advances(ch.text[from..to].clone(), r.font, mut advances.items.slice_mut(from, to))
+        let letter = settings.letter_spacing * r.font.size
+        let word = settings.word_spacing * r.font.size
+        for at in from..to {
+            let w = sound(advances[at])
+            if w > 0.0 { w = w + letter }
+            if bytes[at] == ' ' { w = w + word }
+            if bytes[at] == 0xef && std.text.scalar_at(ch.text, at) == PICTURE_CHAR { w = 0.0 }
+            if bytes[at] == '\n' || (bytes[at] == 0xc2 && bytes[at + 1] == 0xad) { w = 0.0 }
+            advances[at] = std.num.max(w, 0.0)
+        }
+    }
+    Measured { runs, advances, key: measure_key(settings), family: settings.font_family.clone() }
+}
+
+// Breaking lines
+
+/// A block's place and look, worked out from the settings.
+@derive(Copy)
+priv struct Shape {
+    left: f32
+    width: f32
+    before: f32
+    after: f32
+    indent: f32
+    line_height: f32
+    align: Align
+    hyphenate: bool
+}
+
+@derive(Copy)
+priv struct Geometry { columns: u32, width: f32, height: f32, gap: f32, left: f32, scroll: bool }
+
+priv fn geometry(s: Settings, view: Viewport) -> Geometry {
+    let scroll = s.flow is .Scroll
+    let inner = std.num.max(view.width - s.margin_left - s.margin_right, 40.0)
+    let widest = if s.column_width > 0.0 { s.column_width * s.font_size } else { inner }
+    let columns: u32 = if scroll { 1 } else if s.columns > 0 { s.columns } else if inner >= 2.0 * std.num.min(widest, 24.0 * s.font_size) + s.column_gap { 2 } else { 1 }
+    // Columns too narrow for a few words are fewer columns.
+    while columns > 1 && (inner - s.column_gap * (columns - 1).to_f32()) / columns.to_f32() < 6.0 * s.font_size { columns -= 1 }
+    let n = columns.to_f32()
+    let width = std.num.min((inner - s.column_gap * (n - 1.0)) / n, widest)
+    let used = width * n + s.column_gap * (n - 1.0)
+    let height = if scroll { 1.0e9 } else { std.num.max(view.height - s.margin_top - s.margin_bottom, s.font_size * 2.0) }
+    Geometry { columns, width, height, gap: s.column_gap, left: s.margin_left + (inner - used) / 2.0, scroll }
+}
+
+priv fn shape(ch: Chapter, index: u64, s: Settings, column: f32) -> Shape {
+    let b = ch.blocks[index]
+    let mode = s.book_style
+    let st = if mode is .Ignore { b.plain } else { b.style }
+    let body = b.kind is .Paragraph && b.cell < 0
+    let left = std.num.clamp(st.left.points(s.font_size, column), 0.0, column * 0.4)
+    let right = std.num.clamp(st.right.points(s.font_size, column), 0.0, column * 0.4)
+    let before = std.num.clamp(st.before.points(s.font_size, column), 0.0, 1000.0)
+    let after = std.num.clamp(st.after.points(s.font_size, column), 0.0, 1000.0)
+    let centred = st.align is .Center | .End
+    let line_height = if mode is .Keep && st.line_height > 0.0 { std.num.clamp(st.line_height, 0.8, 4.0) } else { s.line_height }
+    let indent: f32 = 0.0
+    let spacing = s.paragraph_spacing * s.font_size
+    if body && b.list == 0 && !centred {
+        let after_paragraph = index > 0 && ch.blocks[index - 1].kind is .Paragraph && ch.blocks[index - 1].cell < 0
+        indent = if after_paragraph || s.indent_first { s.paragraph_indent * s.font_size } else { 0.0 }
+        // A book that never indents its paragraphs spaces them instead; blending turns that around.
+        if mode is .Keep && st.indented { indent = st.indent.points(s.font_size, column) }
+    } else if mode is .Keep && b.cell < 0 {
+        indent = st.indent.points(s.font_size, column)
+    }
+    if body {
+        if mode is .Blend && !centred {
+            // Keep a deliberate gap such as a scene break, but not the everyday space between paragraphs.
+            before = if before > 1.6 * s.font_size { before } else { spacing }
+            after = if after > 1.6 * s.font_size { after } else { spacing }
+        } else if !st.spaced {
+            before = std.num.max(before, spacing)
+            after = std.num.max(after, spacing)
+        }
+    }
+    let align: Align = match mode {
+        .Ignore => b.plain.align
+        .Keep => st.align
+        .Blend => if body && !centred && b.list == 0 { .Unset } else { st.align }
+    }
+    if align is .Unset { align = if b.cell < 0 && s.align is .Justify { .Justify } else { .Start } }
+    if b.kind is .Preformatted { align = .Start; indent = 0.0 }
+    let width = std.num.max(column - left - right, 20.0)
+    Shape {
+        left, width, before, after, line_height, align
+        indent: std.num.clamp(indent, -left, width * 0.5)
+        hyphenate: s.hyphenation && !(b.kind is .Heading | .Preformatted) && (st.hyphens || mode is .Blend)
+    }
+}
+
+/// The size to show a picture at.
+priv fn picture_size(p: Picture, s: Settings, width: f32, height: f32) -> (f32, f32) {
+    let natural_w = std.num.max(p.width.to_f32(), 1.0)
+    let natural_h = std.num.max(p.height.to_f32(), 1.0)
+    let ratio = natural_h / natural_w
+    let w = natural_w
+    if !p.wanted_width.is_zero() { w = p.wanted_width.points(s.font_size, width) } else if p.wanted_height.em > 0.0 { w = p.wanted_height.em * s.font_size / ratio }
+    w = std.num.min(std.num.max(w, 1.0), width)
+    if w * ratio > height { w = height / ratio }
+    (w, w * ratio)
+}
+
+/// What measuring and placing share while a chapter is laid out.
+priv struct Flower {
+    lines: Vec<Line>
+    g: Geometry
+    /// The column being filled, counted through all pages, and how far it is filled.
+    column: u32
+    y: f32
+    /// The margin still owed below the last block.
+    owed: f32
+    /// The first line of the headings that wait for the text below them.
+    heading: Option<u64>
+    picture_widths: Vec<f32>
+}
+
+/// Where a line could end: the end of its text, the start of the next line, and the width so far.
+@derive(Copy)
+priv struct Stop { end: u64, next: u64, width: f32, hyphen: bool }
+
+priv fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b >= 0xc3 }
+
+/// The best place to divide the word that crosses the edge, if there is one.
+priv fn divide_word(ch: Chapter, m: Measured, run: Run, from: u64, from_width: f32, crossing: u64, limit: u64, room: f32) -> Option<Stop> needs { Measure } {
+    let b: [u8] = ch.text
+    let first = from
+    while first < crossing && !is_letter(b[first]) { first += 1 }
+    let last = first
+    while last < limit && (is_letter(b[last]) || (b[last] >= 0x80 && b[last] < 0xc0)) { last += 1 }
+    if last < first + 5 || last - first > 100 || crossing >= last { return .None }
+    let marks: [u8; 100] = [0u8; 100]
+    Measure.hyphens(ch.text[first..last].clone(), ch.language, mut marks[0..last - first])
+    let hyphen = run.hyphen
+    let width = from_width
+    let best: Option<Stop> = .None
+    for i in from..crossing + 1 {
+        if i > first && marks[i - first] == 1 && b[i] & 0xc0 != 0x80 && width + hyphen <= room { best = .Some(Stop { end: i, next: i, width: width + hyphen, hyphen: true }) }
+        width = width + m.advances[i]
+    }
+    best
+}
+
+/// Breaks one block into lines. Their `top` is left at 0.
+priv fn break_block(ch: Chapter, m: Measured, s: Settings, index: u64, sh: Shape, max_height: f32, mut run: u64, mut picture: u64, mut pictures: Vec<f32>, mut out: Vec<Line>) needs { Measure } {
+    let block = ch.blocks[index]
+    let to = block.end.to_u64()
+    let base = Line { start: block.start, end: block.start, block: index.to_u32(), column: 0, x: sh.left, top: 0.0, baseline: 0.0, width: 0.0, height: 0.0, space: 0.0, hyphen: 0 }
+    if block.kind is .Rule || block.start == block.end {
+        let h = s.font_size * 1.0
+        out.push(Line { width: sh.width, height: h, baseline: h / 2.0, ..base })
+        return
+    }
+    let b: [u8] = ch.text
+    let start = block.start.to_u64()
+    let first = true
+    let divided: u64 = 0
+    while start < to || first {
+        let indent = if first { sh.indent } else { 0.0 }
+        let room = sh.width - indent + 0.01
+        while run + 1 < m.runs.len() && m.runs[run].end.to_u64() <= start { run += 1 }
+        let line_run = run
+        let line_picture = picture
+        let x: f32 = 0.0
+        let stop: Option<Stop> = .None
+        let chosen: Option<Stop> = .None
+        let ended = false
+        let before: u32 = 0
+        let last: u32 = 0
+        // Spaces at the end of a line hang over the edge and don't count.
+        let tail = Stop { end: start, next: start, width: 0.0, hyphen: false }
+        let i = start
+        while i < to {
+            let c = b[i].to_u32()
+            let size: u64 = 1
+            if c >= 0x80 {
+                c = std.text.scalar_at(ch.text, i)
+                size = if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+            }
+            if c == '\n' {
+                chosen = .Some(if last == ' ' { Stop { next: i + 1, ..tail } } else { Stop { end: i, next: i + 1, width: x, hyphen: false } })
+                ended = true
+                break
+            }
+            if c == ' ' {
+                if last != ' ' { tail = Stop { end: i, next: i, width: x, hyphen: false } }
+                while i < to && b[i] == ' ' { x = x + m.advances[i]; i += 1 }
+                tail.next = i
+                if i < to { stop = .Some(tail) }
+                before = last
+                last = ' '
+                continue
+            }
+            if i > start && last != ' ' && breaks_between(before, last, c) { stop = .Some(Stop { end: i, next: i, width: x, hyphen: false }) }
+            if c == 0xad {
+                let hyphen = m.runs[run].hyphen
+                if x + hyphen <= room { stop = .Some(Stop { end: i, next: i + 2, width: x + hyphen, hyphen: true }) }
+                i += 2
+                continue
+            }
+            let w = m.advances[i]
+            if c == PICTURE_CHAR {
+                while line_picture < ch.pictures.len() && ch.pictures[line_picture].at.to_u64() < i { line_picture += 1 }
+                if line_picture < ch.pictures.len() && ch.pictures[line_picture].at.to_u64() == i { w = picture_size(ch.pictures[line_picture], s, sh.width - indent, max_height).0 }
+            }
+            if x + w > room && i > start {
+                while line_run + 1 < m.runs.len() && m.runs[line_run].end.to_u64() <= i { line_run += 1 }
+                if sh.hyphenate && divided < 3 && w > 0.0 {
+                    let from = if stop is .Some(p) { p.next } else { start }
+                    let from_width: f32 = 0.0
+                    for at in start..from { from_width = from_width + m.advances[at] }
+                    chosen = divide_word(ch, m, m.runs[line_run], from, from_width, i, to, room)
+                }
+                if chosen is .None { chosen = stop }
+                // A word longer than the line is cut where it must be, but never inside a character.
+                if chosen is .None && w > 0.0 { chosen = .Some(Stop { end: i, next: i, width: x, hyphen: false }) }
+                if chosen is .Some(_) { break }
+            }
+            x = x + w
+            before = last
+            last = c
+            i += size
+        }
+        let end = chosen ?? (if last == ' ' { tail } else { Stop { end: to, next: to, width: x, hyphen: false } })
+        if chosen is .None { ended = true }
+        divided = if end.hyphen { divided + 1 } else { 0 }
+
+        // The tallest text and picture on the line set its height.
+        let size: f32 = 0.0
+        let up: f32 = 0.0
+        let down: f32 = 0.0
+        let r = run
+        while r < m.runs.len() && (m.runs[r].start.to_u64() < end.end || r == run) {
+            let one = m.runs[r]
+            if one.style.shift == 0 && one.font.size > size {
+                size = one.font.size
+                up = one.metrics.ascent
+                down = one.metrics.descent
+            }
+            r += 1
+        }
+        if size == 0.0 { size = s.font_size; up = size * 0.8; down = size * 0.2 }
+        let height = size * sh.line_height
+        let baseline = (height - up - down) / 2.0 + up
+        let only_picture = false
+        while picture < ch.pictures.len() && ch.pictures[picture].at.to_u64() < end.next {
+            if ch.pictures[picture].at.to_u64() >= start {
+                let (wide, tall) = picture_size(ch.pictures[picture], s, sh.width - indent, max_height)
+                pictures[picture] = wide
+                only_picture = end.end - start == 3
+                if only_picture { height = tall; baseline = tall } else if tall > baseline { height = height + tall - baseline; baseline = tall }
+            }
+            picture += 1
+        }
+        let line = Line { start: start.to_u32(), end: end.end.to_u32(), x: sh.left + indent, width: end.width, height: std.num.min(height, max_height), baseline, hyphen: if end.hyphen { 1 } else { 0 }, ..base }
+        let slack = sh.width - indent - end.width
+        match sh.align {
+            .Center => { line.x = line.x + std.num.max(slack / 2.0, 0.0) }
+            .End => { line.x = line.x + std.num.max(slack, 0.0) }
+            .Justify => {
+                if !ended && slack > 0.0 {
+                    let spaces: u32 = 0
+                    for at in start..end.end { if b[at] == ' ' { spaces += 1 } }
+                    // A line with one long gap looks worse than a ragged one.
+                    if spaces > 0 && slack / spaces.to_f32() < 1.2 * size { line.space = slack / spaces.to_f32(); line.width = sh.width - indent }
+                }
+            }
+            _ => {}
+        }
+        out.push(line)
+        first = false
+        start = end.next
+        if ended && end.next >= to { break }
+    }
+}
+
+// Filling pages
+
+priv fn Flower.new_column(mut f: Flower) {
+    f.column += 1
+    f.y = 0.0
+    f.owed = 0.0
+}
+
+priv fn Flower.new_page(mut f: Flower) {
+    if f.g.scroll { f.owed = std.num.max(f.owed, 40.0); return }
+    if f.y == 0.0 && f.column % f.g.columns == 0 { return }
+    f.new_column()
+    while f.column % f.g.columns != 0 { f.column += 1 }
+}
+
+/// Moves headings left at the foot of a column to the top of the new one.
+priv fn Flower.take_headings_along(mut f: Flower) {
+    let .Some(from) = f.heading else { return }
+    let to = f.lines.len()
+    let y = f.lines[from].top
+    // A heading that already starts its column stays: moving it would leave the column empty.
+    if from >= to || y == 0.0 || f.lines[from].column + 1 != f.column { return }
+    for i in from..to {
+        f.lines[i].top = f.lines[i].top - y
+        f.lines[i].column = f.column
+        f.y = std.num.max(f.y, f.lines[i].top + f.lines[i].height)
+    }
+}
+
+/// Places the lines of a block, leaving neither its first nor its last line alone in a column.
+priv fn Flower.place(mut f: Flower, lines: Vec<Line>, before: f32, after: f32, is_heading: bool) {
+    let n = lines.len()
+    let started = f.lines.len()
+    let i: u64 = 0
+    let gap = if f.y == 0.0 { 0.0 } else { std.num.max(before, f.owed) }
+    while i < n {
+        let y = f.y + gap
+        let fits: u64 = 0
+        while i + fits < n && y + lines[i + fits].height <= f.g.height + 0.01 { y = y + lines[i + fits].height; fits += 1 }
+        let left = n - i
+        let count = fits
+        if count < left {
+            if left - count == 1 && count > 0 { count -= 1 }
+            if i == 0 && count == 1 { count = 0 }
+            if count == 0 {
+                if f.y > 0.0 {
+                    let owed = f.owed
+                    f.new_column()
+                    if i == 0 { f.take_headings_along() }
+                    gap = if f.y > 0.0 { std.num.max(before, owed) } else { 0.0 }
+                    // Headings that fill a column by themselves would come back here forever.
+                    if f.y > 0.0 && f.y + gap + lines[i].height > f.g.height { f.new_column(); gap = 0.0 }
+                    if i == 0 { f.heading = .None }
+                    continue
+                }
+                count = std.num.max(fits, 1)
+            }
+        }
+        y = f.y + gap
+        for k in i..i + count {
+            f.lines.push(Line { top: y, column: f.column, ..lines[k] })
+            y = y + lines[k].height
+        }
+        f.y = y
+        i += count
+        if i < n { f.new_column(); gap = 0.0 }
+    }
+    f.owed = after
+    if is_heading { if f.heading is .None { f.heading = .Some(started) } } else { f.heading = .None }
+}
+
+/// The width of a block's text if it had all the room in the world.
+priv fn natural_width(ch: Chapter, m: Measured, b: Block) -> f32 {
+    let widest: f32 = 0.0
+    let x: f32 = 0.0
+    let bytes: [u8] = ch.text
+    for i in b.start.to_u64()..b.end.to_u64() {
+        if bytes[i] == '\n' { x = 0.0 } else { x = x + m.advances[i] }
+        widest = std.num.max(widest, x)
+    }
+    widest
+}
+
+/// Shares the width of a table among its columns: narrow ones get what they need, wide ones the rest.
+priv fn column_widths(ch: Chapter, m: Measured, t: Table, room: f32, pad: f32) -> Vec<f32> {
+    let n = t.columns.to_u64()
+    let wants = Vec.filled<f32>(n, 0.0)
+    for i in t.first.to_u64()..t.end.to_u64() {
+        let b = ch.blocks[i]
+        if b.cell < 0 { continue }
+        let c = ch.cells[b.cell.to_u64()]
+        let w = (natural_width(ch, m, b) + 0.5) / c.columns.to_f32() + pad
+        for k in c.column..c.column + c.columns { wants[k.to_u64()] = std.num.max(wants[k.to_u64()], w) }
+    }
+    let settled = Vec.filled<bool>(n, false)
+    let left = room
+    let open = n
+    // Each round settles the columns that need less than an even share.
+    for _ in 0..n {
+        if open == 0 { break }
+        let share = left / open.to_f32()
+        let changed = false
+        for k in 0..n {
+            if !settled[k] && wants[k] <= share {
+                settled[k] = true
+                left = left - wants[k]
+                open -= 1
+                changed = true
+            }
+        }
+        if !changed { break }
+    }
+    if open > 0 { for k in 0..n { if !settled[k] { wants[k] = left / open.to_f32() } } }
+    wants
+}
+
+priv fn Flower.place_table(mut f: Flower, ch: Chapter, m: Measured, s: Settings, t: Table, mut run: u64, mut picture: u64) needs { Measure } {
+    let pad = s.font_size * 0.8
+    let widths = column_widths(ch, m, t, f.g.width, pad)
+    let i = t.first.to_u64()
+    let end = t.end.to_u64()
+    let first_row = true
+    while i < end {
+        if ch.blocks[i].cell < 0 {
+            let sh = shape(ch, i, s, f.g.width)
+            let lines: Vec<Line> = []
+            break_block(ch, m, s, i, sh, f.g.height, mut run, mut picture, mut f.picture_widths, mut lines)
+            f.place(lines, sh.before, sh.after, false)
+            i += 1
+            continue
+        }
+        let row = ch.cells[ch.blocks[i].cell.to_u64()].row
+        let lines: Vec<Line> = []
+        let tallest: f32 = 0.0
+        let cell = -1
+        let y: f32 = 0.0
+        let from = i
+        while i < end && ch.blocks[i].cell >= 0 && ch.cells[ch.blocks[i].cell.to_u64()].row == row {
+            if ch.blocks[i].cell != cell { cell = ch.blocks[i].cell; y = 0.0 }
+            let c = ch.cells[cell.to_u64()]
+            let x: f32 = 0.0
+            for k in 0..c.column.to_u64() { x = x + widths[k] }
+            let width: f32 = 0.0
+            for k in c.column..c.column + c.columns { width = width + widths[k.to_u64()] }
+            let sh = Shape { left: 0.0, width: std.num.max(width - pad, 8.0), indent: 0.0, ..shape(ch, i, s, width) }
+            let at = lines.len()
+            break_block(ch, m, s, i, sh, f.g.height, mut run, mut picture, mut f.picture_widths, mut lines)
+            for k in at..lines.len() {
+                lines[k].x = lines[k].x + x
+                lines[k].top = y
+                y = y + lines[k].height
+            }
+            tallest = std.num.max(tallest, y)
+            i += 1
+        }
+        if tallest > f.g.height {
+            // A row taller than a page is shown cell after cell.
+            for k in from..i {
+                let one: Vec<Line> = []
+                for l in lines { if l.block == k.to_u32() { one.push(l) } }
+                f.place(one, 0.0, 0.0, false)
+            }
+            continue
+        }
+        let gap = if f.y == 0.0 { 0.0 } else if first_row { std.num.max(s.font_size, f.owed) } else { s.font_size * 0.3 }
+        if f.y + gap + tallest > f.g.height + 0.01 {
+            f.new_column()
+            if first_row { f.take_headings_along() }
+            gap = if f.y > 0.0 { s.font_size } else { 0.0 }
+            if f.y + gap + tallest > f.g.height { f.new_column(); gap = 0.0 }
+        }
+        for l in lines { f.lines.push(Line { top: f.y + gap + l.top, column: f.column, ..l }) }
+        f.y = f.y + gap + tallest
+        f.owed = s.font_size
+        f.heading = .None
+        first_row = false
+    }
+}
+
+/// Places a measured chapter on pages.
+pub fn flow(ch: Chapter, m: Measured, s: Settings, view: Viewport) -> Layout needs { Measure } {
+    let g = geometry(s, view)
+    let max_picture = if g.scroll { std.num.max(view.height - s.margin_top - s.margin_bottom, 100.0) } else { g.height }
+    let f = Flower { lines: [], g, column: 0, y: 0.0, owed: 0.0, heading: .None, picture_widths: Vec.filled<f32>(ch.pictures.len(), 0.0) }
+    let run: u64 = 0
+    let picture: u64 = 0
+    let table: u64 = 0
+    let i: u64 = 0
+    let scratch: Vec<Line> = []
+    while i < ch.blocks.len() {
+        if ch.blocks[i].break_before { f.new_page() }
+        while table < ch.tables.len() && ch.tables[table].end.to_u64() <= i { table += 1 }
+        if table < ch.tables.len() && ch.tables[table].first.to_u64() == i {
+            f.place_table(ch, m, s, ch.tables[table], mut run, mut picture)
+            i = ch.tables[table].end.to_u64()
+            continue
+        }
+        let sh = shape(ch, i, s, g.width)
+        scratch.clear()
+        break_block(ch, m, s, i, sh, max_picture, mut run, mut picture, mut f.picture_widths, mut scratch)
+        f.place(scratch, sh.before, sh.after, ch.blocks[i].kind is .Heading)
+        i += 1
+    }
+    let height = if g.scroll { f.y + s.margin_top + s.margin_bottom } else { view.height }
+    let Flower { lines, picture_widths, .. } = move f
+    let pages: Vec<u32> = [0]
+    for k in 0..lines.len() {
+        let page = lines[k].column / g.columns
+        while pages.len().to_u32() <= page { pages.push(k.to_u32()) }
+        let column = lines[k].column % g.columns
+        lines[k].column = column
+        lines[k].x = lines[k].x + g.left + column.to_f32() * (g.width + g.gap)
+        lines[k].top = lines[k].top + s.margin_top
+    }
+    pages.push(lines.len().to_u32())
+    Layout { lines, pages, columns: g.columns, column_width: g.width, column_height: if g.scroll { height } else { g.height }, gap: g.gap, height, picture_widths }
+}
+
+// Finding places
+
+/// The line that shows an offset, or the nearest one before it.
+pub fn Layout.line_at(l: Layout, offset: u32) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = l.lines.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if l.lines[mid].start <= offset { lo = mid + 1 } else { hi = mid }
+    }
+    if lo > 0 { .Some(lo - 1) } else if l.lines.len() > 0 { .Some(0) } else { .None }
+}
+
+pub fn Layout.page_of(l: Layout, offset: u32) -> u64 {
+    let .Some(line) = l.line_at(offset) else { return 0 }
+    let lo: u64 = 0
+    let hi = l.page_count()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if l.pages[mid].to_u64() <= line { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// The first offset on a page: the position to save while it is shown.
+pub fn Layout.page_start(l: Layout, page: u64) -> u32 {
+    if l.lines.len() == 0 { return 0 }
+    let line = l.pages[std.num.min(page, l.page_count())].to_u64()
+    l.lines[std.num.min(line, l.lines.len() - 1)].start
+}
+
+pub fn Layout.page_lines(l: Layout, page: u64) -> [Line] {
+    if page >= l.page_count() { return l.lines.view_of()[0..0] }
+    l.lines.view_of()[l.pages[page].to_u64()..l.pages[page + 1].to_u64()]
+}
+
+/// A stretch of a line to draw at once: one font, one look, or one picture.
+@repr(C) @derive(std.Eq, std.Show, Copy)
+pub struct Piece {
+    pub start: u32
+    pub end: u32
+    pub x: f32
+    pub baseline: f32
+    pub width: f32
+    /// The height of a picture, else 0.
+    pub height: f32
+    /// Added to every space.
+    pub space: f32
+    pub font: Font
+    /// 0xAARRGGBB, or 0 for the theme's own.
+    pub color: u32
+    pub background: u32
+    /// Adds up [[UNDERLINE]], [[STRIKE]], [[HYPHEN]], [[PICTURE_PIECE]] and [[RULE]].
+    pub flags: u32
+    /// Indexes into the chapter's links and pictures, or -1.
+    pub link: i32
+    pub picture: i32
+}
+
+pub const UNDERLINE: u32 = 1
+pub const STRIKE: u32 = 2
+/// Draw a hyphen after it. It is counted in `width`.
+pub const HYPHEN: u32 = 4
+pub const PICTURE_PIECE: u32 = 8
+pub const RULE: u32 = 16
+
+/// The width of part of a line.
+priv fn width_between(ch: Chapter, m: Measured, l: Layout, from: u64, to: u64, space: f32) -> f32 {
+    let b: [u8] = ch.text
+    let x: f32 = 0.0
+    for i in from..to {
+        x = x + m.advances[i]
+        if b[i] == ' ' { x = x + space }
+        if b[i] == 0xef && std.text.scalar_at(ch.text, i) == PICTURE_CHAR {
+            for k in 0..ch.pictures.len() { if ch.pictures[k].at.to_u64() == i { x = x + l.picture_widths[k] } }
+        }
+    }
+    x
+}
+
+/// Cuts the lines of a page into pieces to draw, in reading order.
+pub fn page_pieces(ch: Chapter, m: Measured, l: Layout, s: Settings, page: u64) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let lines = l.page_lines(page)
+    if lines.len() == 0 { return out }
+    let first = lines[0].start
+    let run: u64 = 0
+    while run < m.runs.len() && m.runs[run].end <= first { run += 1 }
+    let picture: u64 = 0
+    while picture < ch.pictures.len() && ch.pictures[picture].at < first { picture += 1 }
+    // Links are sorted by where they end.
+    let link: u64 = 0
+    while link < ch.links.len() && ch.links[link].end <= first { link += 1 }
+    for line in lines {
+        let empty = Piece { start: line.start, end: line.end, x: line.x, baseline: line.top + line.baseline, width: line.width, height: 0.0, space: line.space
+            font: Font { size: s.font_size, weight: s.font_weight, family: 0, flags: 0 }, color: 0, background: 0, flags: 0, link: -1, picture: -1 }
+        if line.start == line.end {
+            if ch.blocks[line.block.to_u64()].kind is .Rule { out.push(Piece { flags: RULE, ..empty }) }
+            continue
+        }
+        let at = line.start
+        let x = line.x
+        while at < line.end {
+            while run + 1 < m.runs.len() && m.runs[run].end <= at { run += 1 }
+            while link < ch.links.len() && ch.links[link].end <= at { link += 1 }
+            let r = m.runs[run]
+            let end = std.num.min(r.end, line.end)
+            let in_link = link < ch.links.len() && ch.links[link].start <= at
+            if link < ch.links.len() { end = std.num.min(end, if in_link { ch.links[link].end } else { ch.links[link].start }) }
+            while picture < ch.pictures.len() && ch.pictures[picture].at < at { picture += 1 }
+            let is_picture = picture < ch.pictures.len() && ch.pictures[picture].at == at
+            if is_picture { end = at + 3 } else if picture < ch.pictures.len() { end = std.num.min(end, ch.pictures[picture].at) }
+            if end <= at { end = std.num.min(at + 1, line.end) }
+            let flags: u32 = if r.style.underline { UNDERLINE } else { 0 }
+            if r.style.strike { flags |= STRIKE }
+            let width = width_between(ch, m, l, at.to_u64(), end.to_u64(), line.space)
+            let height: f32 = 0.0
+            if is_picture {
+                width = l.picture_widths[picture]
+                height = width * ch.pictures[picture].height.to_f32() / ch.pictures[picture].width.to_f32()
+                flags |= PICTURE_PIECE
+            } else if end == line.end && line.hyphen == 1 {
+                flags |= HYPHEN
+                width = width + r.hyphen
+            }
+            // Raised and lowered text moves by a third of the reader's font size.
+            let shift = r.style.shift.to_f32() * s.font_size * 0.33
+            out.push(Piece { start: at, end, x, baseline: line.top + line.baseline - shift, width, height, font: r.font, color: r.style.color, background: r.style.background, flags
+                link: if in_link { link.to_i32() } else { -1 }, picture: if is_picture { picture.to_i32() } else { -1 }, ..empty })
+            x = x + width
+            at = end
+        }
+    }
+    out
+}
+
+/// A box on a page, for a highlight or a selection.
+@repr(C) @derive(std.Eq, std.Show, Copy)
+pub struct Box { pub x: f32, pub y: f32, pub width: f32, pub height: f32 }
+
+priv fn x_in_line(ch: Chapter, m: Measured, l: Layout, line: Line, offset: u32) -> f32 {
+    let end = std.num.clamp(offset, line.start, line.end)
+    line.x + width_between(ch, m, l, line.start.to_u64(), end.to_u64(), line.space)
+}
+
+/// One box for each line of a page that shows part of `start..end`.
+pub fn range_boxes(ch: Chapter, m: Measured, l: Layout, page: u64, start: u32, end: u32) -> Vec<Box> {
+    let out: Vec<Box> = []
+    for line in l.page_lines(page) {
+        if line.end <= start || line.start >= end { continue }
+        let from = x_in_line(ch, m, l, line, start)
+        let to = if end >= line.end { line.x + line.width } else { x_in_line(ch, m, l, line, end) }
+        out.push(Box { x: from, y: line.top, width: to - from, height: line.height })
+    }
+    out
+}
+
+/// The offset nearest to a point on a page, for taps and selections.
+pub fn offset_at(ch: Chapter, m: Measured, l: Layout, page: u64, x: f32, y: f32) -> u32 {
+    let lines = l.page_lines(page)
+    let best: Option<u64> = .None
+    let nearest: f32 = 1.0e12
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let dy = std.num.max(std.num.max(line.top - y, y - line.top - line.height), 0.0)
+        let dx = std.num.max(std.num.max(line.x - x, x - line.x - line.width), 0.0)
+        // Being in the right column counts for more than being at the right height.
+        let distance = dy * 4.0 + dx
+        if distance < nearest { nearest = distance; best = .Some(i) }
+    }
+    let .Some(i) = best else { return 0 }
+    let line = lines[i]
+    let b: [u8] = ch.text
+    let at = line.x
+    let k = line.start.to_u64()
+    while k < line.end.to_u64() {
+        let next = k + 1
+        while next < line.end.to_u64() && b[next] & 0xc0 == 0x80 { next += 1 }
+        let w = width_between(ch, m, l, k, next, line.space)
+        if x < at + w / 2.0 { return k.to_u32() }
+        at = at + w
+        k = next
+    }
+    line.end
+}

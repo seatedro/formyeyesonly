@@ -1,0 +1,16 @@
+namespace book
+
+/// Why a book or a chapter could not be read.
+@derive(std.Eq, std.Show)
+pub enum BookError {
+    /// The file is not a ZIP archive, or has no package file.
+    NotAnEpub
+    /// The archive is damaged or uses something EPUB forbids.
+    Damaged { reason: str }
+    /// The book is locked with DRM.
+    Protected
+    /// Something in it is larger than the limits allow.
+    TooLarge
+    /// The package file or the archive names a part that isn't there.
+    Missing { path: str }
+}

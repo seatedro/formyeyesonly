@@ -1,0 +1,36 @@
+namespace book
+
+test "settings survive a round trip" {
+    let s = Settings.new()
+    s.font_family = "Literata \"Book\""
+    s.font_size = 21.5
+    s.flow = .Scroll
+    s.book_style = .Ignore
+    s.themes.push(Theme { name: "Mine", ..built_in_themes()[1].clone() })
+    s.theme = "Mine"
+    let text = s.to_json()
+    assert text.contains("\"flow\":\"scroll\"") && text.contains("\"version\":1")
+    assert Settings.from_json(text)? == s
+    assert s.current_theme().background == "#f6ecd9"
+}
+
+test "missing fields take defaults, unknown ones are ignored, wild ones are tamed" {
+    let s = Settings.from_json("{\"version\": 1, \"font_size\": 9000, \"columns\": 40, \"later\": {\"x\": [1]}, \"theme\": \"Gone\"}")?
+    assert s.font_size == 96.0 && s.columns == 4 && s.line_height == 1.5 && s.align == .Justify
+    assert s.current_theme().name == "Paper"
+}
+
+test "settings from a newer app are refused, not lost" {
+    assert (try Settings.from_json("{\"version\": 2}")) == Result.Err(FileError.Newer { version: 2 })
+    for bad in ["", "[]", "{}", "{\"version\": 1, \"font_size\": \"big\"}", "{\"version\": 1", "{\"version\": 0}"] {
+        assert (try Settings.from_json(bad)) is .Err(_)
+    }
+}
+
+test "a theme with a bad colour is dropped" {
+    let s = Settings.new()
+    s.themes.push(Theme { name: "Bad", background: "red", ..built_in_themes()[0].clone() })
+    s.tidy()
+    assert s.themes.len() == 0
+    for t in built_in_themes() { assert t.is_valid() && t.highlights.len() == 5 }
+}

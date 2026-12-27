@@ -1,0 +1,81 @@
+namespace book
+
+/// Styles the element `name` of `markup` with `css`, on top of nothing.
+priv fn styled(css: str, markup: str, name: str) -> Computed fails { BookError, std.NotFound } {
+    let d = Dom.parse(markup, .Xhtml)?
+    let sheet = Sheet.new()
+    let _ = sheet.add(css, true)
+    sheet.seal()
+    let .Some(id) = d.find(0, name) else { fail std.NotFound {} }
+    let c = Computed {}
+    c.apply(sheet.decls_for(d, id, true))
+    c
+}
+
+test "the cascade follows weight, order and !important" {
+    let page = "<div class='a b' id='x'><p class='q r'>t</p></div>"
+    assert styled("p { font-weight: bold } p { font-weight: 300 }", page, "p")?.text.weight == 300
+    assert styled(".q { font-weight: 500 } p { font-weight: 300 }", page, "p")?.text.weight == 500
+    assert styled("#x p { font-weight: 600 } .q.r { font-weight: 500 }", page, "p")?.text.weight == 600
+    assert styled("p { font-weight: 700 !important } #x p { font-weight: 600 }", page, "p")?.text.weight == 700
+    assert styled("p { font-style: italic }", "<p style='font-style: normal'>x</p>", "p")?.text.italic == false
+}
+
+test "selectors match by position, relation and attribute" {
+    let page = "<section epub:type='chapter bodymatter'><h2>a</h2><p>b</p><p>c</p><q>d</q></section>"
+    assert styled("h2 + p { font-weight: 900 }", page, "p")?.text.weight == 900
+    assert styled("h2 ~ q { font-weight: 900 }", page, "q")?.text.weight == 900
+    assert styled("section > q:last-child { font-weight: 900 }", page, "q")?.text.weight == 900
+    assert styled("p:first-child { font-weight: 900 }", page, "p")?.text.weight == 400
+    assert styled("section[epub|type~='chapter'] h2 { font-weight: 900 }", page, "h2")?.text.weight == 900
+    assert styled("[epub\\:type~=\"chapter\"] h2 { font-weight: 900 }", page, "h2")?.text.weight == 900
+    assert styled("p:hover, p::before { font-weight: 900 }", page, "p")?.text.weight == 400
+    assert styled("p:hover, p { font-weight: 900 }", page, "p")?.text.weight == 900
+}
+
+test "lengths keep to the reader's font size" {
+    let c = styled("p { font-size: 150%; margin: 1em 5% 24px 0; text-indent: -2em; line-height: 1.5 }", "<p>x</p>", "p")?
+    assert c.text.scale == 1.5
+    assert c.block.before.em == 1.5 && c.block.right.frac > 0.049 && c.block.after.em == 1.5
+    assert c.block.indent.em == -3.0 && c.block.line_height == 1.5
+    assert c.block.spaced && c.block.indented
+}
+
+test "comments, media queries, unknown rules and rubbish are skipped" {
+    let css = """
+    /* p { font-weight: 100 } */ @charset "utf-8"; @font-face { font-family: x; src: url(x.ttf) }
+    @media print { p { font-weight: 200 } } @media screen, print { p { font-style: italic } }
+    @supports (display: grid) { p { font-weight: 300 } }
+    p { color: #abc; content: "}"; font-weight: 800; ;: } }} q { color
+    """
+    let c = styled(css, "<p>x</p>", "p")?
+    assert c.text.weight == 800 && c.text.italic && c.text.color == 0xffaa_bbcc
+}
+
+test "imports are listed for the caller and never fetched" {
+    let sheet = Sheet.new()
+    let found = sheet.add("@import url('a.css'); @import \"b.css\" print; @import 'c.css' screen; p { }", true)
+    assert found.len() == 2 && found[0] == "a.css" && found[1] == "c.css"
+}
+
+test "colours" {
+    assert read_color("rgb(255, 0, 10%)") == Option.Some(0xffff_0019u32)
+    assert read_color("#FF0000".clone()) == Option.Some(0xffff_0000u32)
+    assert read_color("#12") is .None
+    assert read_color("inherit") is .None
+}
+
+test "a sheet built to be slow runs out of budget and stops" {
+    let selector = std.text.repeat("div ", 8)
+    let css = ""
+    for _ in 0..200 { css.push("$selector q, "); css.push("${selector}{ color: red } ") }
+    let page = std.text.repeat("<div>", 100)
+    page.push("<p>x</p>")
+    let d = Dom.parse(page, .Xhtml)?
+    let sheet = Sheet.new()
+    let _ = sheet.add(css, true)
+    sheet.seal()
+    sheet.budget = 100_000
+    for id in 1..d.nodes.len().to_u32() { let _ = sheet.decls_for(d, id, true) }
+    assert sheet.budget == 0
+}

@@ -1,0 +1,46 @@
+/// Small books made in memory for the tests.
+namespace book
+
+pub struct TestFile { path: str, body: str }
+
+pub fn file(path: str, body: str) -> TestFile { TestFile { path: path.clone(), body: body.clone() } }
+
+/// An archive of these files, in order.
+pub fn pack(files: Vec<TestFile>) -> Vec<u8> fails { zip.Error } {
+    let a = zip.Archive.new()
+    for f in files { a.put(f.path, std.bytes.of_str(f.body), .Deflated)? }
+    a.to_bytes()
+}
+
+pub const CONTAINER: str = "<container><rootfiles><rootfile full-path='OEBPS/book.opf' media-type='application/oebps-package+xml'/></rootfiles></container>"
+
+/// A book with one chapter, `body`, styled by `css`.
+pub fn one_chapter(body: str, css: str) -> Vec<u8> fails { zip.Error } {
+    pack([
+        file("META-INF/container.xml", CONTAINER)
+        file("OEBPS/book.opf", """
+<package version="3.0" unique-identifier="uid"><metadata><dc:title>Test</dc:title><dc:identifier id="uid">urn:x:1</dc:identifier><dc:language>en</dc:language></metadata>
+<manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/><item id="s" href="s.css" media-type="text/css"/></manifest>
+<spine><itemref idref="c"/></spine></package>
+""")
+        file("OEBPS/c.xhtml", "<html><head><title>One</title><link rel='stylesheet' href='s.css'/></head><body>$body</body></html>")
+        file("OEBPS/s.css", css)
+        file("OEBPS/dot.gif", "GIF89a\u{8}\0\u{4}\0\0\0\0,\0\0\0\0\u{8}\0\u{4}\0\0\u{2}\u{2}D\u{1}\0;")
+    ])?
+}
+
+/// The only chapter of [[one_chapter]].
+pub fn chapter_of(body: str, css: str) -> Chapter fails { zip.Error, BookError } {
+    let b = Book.open(one_chapter(body, css)?)?
+    b.chapter(0)?
+}
+
+/// One line per block: what it is, then its text.
+pub fn sketch(ch: Chapter) -> str {
+    let out = ""
+    for b in ch.blocks {
+        let kind = match b.kind { .Paragraph => "p", .Heading => "h${b.level}", .Preformatted => "pre", .Rule => "hr" }
+        out.push("$kind|${b.marker}|${ch.text[b.start.to_u64()..b.end.to_u64()]}\n")
+    }
+    out
+}

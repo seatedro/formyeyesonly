@@ -1,0 +1,27 @@
+namespace book.path_tests
+
+test "links resolve inside the book" {
+    assert book.resolve("OEBPS/text/one.xhtml", "../img/a%20b.png") == book.Target.Inside { path: "OEBPS/img/a b.png", fragment: "" }
+    assert book.resolve("OEBPS/one.xhtml", "two.xhtml?x=1#note-3") == book.Target.Inside { path: "OEBPS/two.xhtml", fragment: "note-3" }
+    assert book.resolve("OEBPS/one.xhtml", "#here") == book.Target.Inside { path: "OEBPS/one.xhtml", fragment: "here" }
+    assert book.resolve("a/b.xhtml", "./c//d.xhtml") == book.Target.Inside { path: "a/c/d.xhtml", fragment: "" }
+}
+
+test "no link climbs out of the book" {
+    for href in ["../../../etc/passwd", "%2e%2e/%2e%2e/%2E%2E/etc/passwd", "/etc/passwd", "a/../../../../etc/./passwd"] {
+        assert book.resolve("OEBPS/one.xhtml", href) == book.Target.Inside { path: "etc/passwd", fragment: "" }
+    }
+}
+
+test "links that run code or open local files are refused" {
+    let bad: Vec<str> = ["..\\..\\x", "javascript:alert(1)", "JaVaScRiPt:x", "file:///etc/passwd", "data:text/html,x", "//evil.example/x", "a%00b"]
+    for href in bad {
+        assert book.resolve("OEBPS/one.xhtml", href) == book.Target.Refused
+    }
+    assert book.resolve("one.xhtml", ".") == book.Target.Refused
+}
+
+test "web addresses are kept as text for the app to offer" {
+    assert book.resolve("a.xhtml", " https://example.org/a?b#c ") == book.Target.Web { url: "https://example.org/a?b#c" }
+    assert book.resolve("a.xhtml", "mailto:a@b.c") == book.Target.Web { url: "mailto:a@b.c" }
+}

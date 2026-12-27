@@ -1,0 +1,9 @@
+/// The library for programs that aren't written in Blood. It has no access to files or the network: the
+/// app reads the file and passes its bytes.
+Package {
+    name: "book.cabi"
+    src: "."
+    caps: []
+    deps: [Dep { name: "book", caps: [] }]
+    ffi: Ffi { symbols: ["book_*", "@indirect"] }
+}
