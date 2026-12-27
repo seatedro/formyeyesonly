@@ -173,7 +173,7 @@ pub fn virtual_list<A>(move id: str, window: ListWindow) -> VirtualList<A> { Vir
 pub fn VirtualList.child<A, E: IntoAnyElement<A>>(move l: VirtualList<A>, move row: E) -> VirtualList<A> { l.rows.push(row.into_any()); l }
 
 /// Makes the action for a control that carries a value, from the control's id. Quark stores a function
-/// on the element; Blood 0.0.24 refuses to build a tree that holds one returning the action type.
+/// on the element; Blood 0.0.24 refuses `Div.child` when one element stores that and another an action.
 pub trait InputAction {
     fn slid(id: str, value: f32) -> Self
     fn typed(id: str, move text: str) -> Self

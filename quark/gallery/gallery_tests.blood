@@ -76,3 +76,18 @@ test "a phone width stacks the image and controls over a three column grid" {
     assert slider.y < first.y && third.y == first.y && third.x + third.w <= 402.0
     assert h.bounds("photo.3") is .Some(r) && r.y > first.y
 }
+
+test "the focused field is found by its ui identity" {
+    let h = phone()
+    assert quark.ui.text_input_name(h.adapter.root, h.scene.focused()) is .None
+    assert h.click_node("caption")
+    assert quark.ui.text_input_name(h.adapter.root, h.scene.focused()) == .Some("caption")
+}
+
+test "resizing the window switches between the two layouts" {
+    let h = wide()
+    h.scene.input(mut h.adapter, .Resize { width: 402.0, height: 780.0 })
+    h.settle()
+    let .Some(slider) = h.bounds("exposure") else { assert false; return }
+    assert h.bounds("photo.0") is .Some(r) && r.y > slider.y
+}

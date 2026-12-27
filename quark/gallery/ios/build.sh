@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:/usr/bin:$PATH"
 out=../build/ios app=../build/Gallery.app
 mkdir -p "$out" "$app"
-blood build --emit staticlib --target ios-sim-arm64 -o "$out/libgallery.a" --emit-header "$out/BloodApp.h"
+(cd ios && blood build --emit staticlib --target ios-sim-arm64 -o "../$out/libgallery.a" --emit-header "../$out/BloodApp.h")
 # Blood's own UIKit view and Metal renderer, from the package the lock file names.
 hash=$(awk '/name: "ui"$/ { ui = 1 } ui && /hash:/ { gsub(/.*blake3:|"/, ""); print; exit }' ../package.lock)
 ui="$HOME/.cache/blood/v1/pkgs/$hash"
