@@ -40,7 +40,11 @@ static int draw(int argc, char **argv) {
     need(out, "can't write the picture");
     CGImageDestinationAddImage(out, image, NULL);
     need(CGImageDestinationFinalize(out), "can't write the picture");
-    printf("page %s of %llu\n", argv[4], info.pages);
+    uint32_t start = 0, end = 0;
+    uint64_t page = strtoull(argv[4], NULL, 10);
+    book_page_start(book_text_handle(text), page, &start);
+    book_page_start(book_text_handle(text), page + 1, &end);
+    printf("page %llu of %llu, text from %u to %u\n", page, info.pages, start, end);
     return 0;
 }
 

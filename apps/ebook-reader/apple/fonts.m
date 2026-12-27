@@ -271,6 +271,10 @@ static bool has_small_capitals(CTFontRef font) {
 - (NSDictionary *)attributesOf:(CTFontRef)font {
     NSMutableDictionary *a = [@{ (id)kCTFontAttributeName: (__bridge id)font, (id)kCTLigatureAttributeName: @(_choice.ligatures ? 1 : 0) } mutableCopy];
     if (_choice.language.length) a[(id)kCTLanguageAttributeName] = _choice.language;
+    // Lines run left to right, so the comma after a Hebrew word goes to its right.
+    CTWritingDirection direction = kCTWritingDirectionLeftToRight;
+    CTParagraphStyleRef style = CTParagraphStyleCreate(&(CTParagraphStyleSetting){ kCTParagraphStyleSpecifierBaseWritingDirection, sizeof direction, &direction }, 1);
+    a[(id)kCTParagraphStyleAttributeName] = CFBridgingRelease(style);
     return a;
 }
 

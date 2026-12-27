@@ -144,6 +144,18 @@ static void widths_are_those_of_coretext(void) {
     printf("widths: at most %.5f points from CoreText's\n", worst);
 }
 
+static void a_comma_follows_a_hebrew_word(void) {
+    FontChoice *choice = [FontChoice new];
+    choice.family = @"";
+    choice.language = @"en";
+    SizedFont *font = [[FontStore new] font:(book_Font){ 18, 400, 0, 0 } choice:choice];
+    const Word *w = [font word:(const uint8_t *)"שלום," length:9];
+    for (uint32_t i = 0; i < w->glyph_count; i++) for (uint32_t k = 0; k < w->glyph_count; k++) {
+        if (w->sources[i] < w->sources[k]) CHECK((w->positions[i].x > w->positions[k].x) == (w->sources[k] != 8));
+    }
+    word_done(w);
+}
+
 /* What is lost by shaping words apart: kerning with the spaces between them. */
 static void words_apart_are_close_to_words_together(void) {
     NSString *text = @"To. Wa was “AWAY” at Yarmouth, T. A. Vance said. You left Valery’s fjord office; an official affidavit of five waffles";
@@ -413,6 +425,7 @@ int main(int argc, char **argv) {
         BookFile *none;
         CHECK(book_file_open((const uint8_t *)"no", 2, &none) == BOOK_NOT_AN_EPUB && none == NULL);
         widths_are_those_of_coretext();
+        a_comma_follows_a_hebrew_word();
         words_apart_are_close_to_words_together();
         pages_look_as_coretext_draws_them(book, fonts);
         justified_lines_end_at_the_edge(sample, fonts);
