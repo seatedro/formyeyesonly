@@ -1,0 +1,78 @@
+namespace gallery.tests
+
+priv fn wide() -> quark.app.UiTestHarness<gallery.Gallery, gallery.Msg> {
+    quark.app.UiTestHarness.new<gallery.Gallery, gallery.Msg>(gallery.Gallery {}, quark.ui.Theme.default_dark(), 960.0, 640.0)
+}
+
+priv fn phone() -> quark.app.UiTestHarness<gallery.Gallery, gallery.Msg> {
+    quark.app.UiTestHarness.new<gallery.Gallery, gallery.Msg>(gallery.Gallery {}, quark.ui.Theme.default_dark().touch(), 402.0, 780.0)
+}
+
+priv fn built(h: quark.app.UiTestHarness<gallery.Gallery, gallery.Msg>, i: u64) -> bool { h.bounds("photo.$i") is .Some(_) }
+
+test "only the photos near the viewport are built" {
+    let h = wide()
+    assert built(h, 0) && built(h, 19)
+    assert !built(h, 100) && !built(h, 999)
+    assert h.scene.node_count() < 200
+}
+
+test "scrolling builds the photos it reveals and drops the ones it leaves" {
+    let h = wide()
+    for _ in 0..10 { h.input(.Wheel { x: 200.0, y: 300.0, dy: 144.0, precise: true }) }
+    let .Some(r) = h.bounds("photo.40") else { assert false; return }
+    assert r.y == 0.0
+    assert !built(h, 0)
+}
+
+test "the last photo is reachable and lands inside the viewport" {
+    let h = wide()
+    for _ in 0..50 { h.input(.Wheel { x: 200.0, y: 300.0, dy: 1000.0, precise: true }) }
+    let .Some(r) = h.bounds("photo.999") else { assert false; return }
+    assert r.y + r.h <= 640.0 && r.y > 400.0
+}
+
+test "scrolling inside the built rows does not run the view again" {
+    let h = wide()
+    let before = h.adapter.views
+    h.input(.Wheel { x: 200.0, y: 300.0, dy: 40.0, precise: true })
+    assert h.adapter.views == before
+}
+
+test "a click selects a photo and asks the engine for it" {
+    let h = wide()
+    assert h.click_node("photo.5")
+    assert h.adapter.app.photo == 5
+    assert h.adapter.draws.len() == 1 && h.adapter.draws[0].params[0] == 5.0
+}
+
+test "dragging the slider follows the pointer and keeps one engine request" {
+    let h = wide()
+    let .Some(r) = h.bounds("exposure") else { assert false; return }
+    let y = r.y + r.h * 0.5
+    h.input(.Down { x: r.x + r.w * 0.5, y })
+    for i in 0..20 { h.input(.Move { x: r.x + r.w * 0.5 + i.to_f32() * 20.0, y }) }
+    assert h.adapter.app.exposure == 1.0
+    h.input(.Move { x: r.x - 50.0, y: y + 300.0 })
+    assert h.adapter.app.exposure == 0.0
+    h.input(.Up { x: r.x, y })
+    assert h.adapter.draws.len() == 1 && h.adapter.draws[0].params[1] == -2.0
+}
+
+test "typing edits the caption without asking the engine" {
+    let h = wide()
+    assert h.click_node("caption")
+    h.input(.Commit { text: "Dusk" })
+    h.input(.Key { key: .Backspace })
+    assert h.adapter.app.caption == "Dus"
+    assert h.adapter.draws.is_empty()
+}
+
+test "a phone width stacks the image and controls over a three column grid" {
+    let h = phone()
+    let .Some(slider) = h.bounds("exposure") else { assert false; return }
+    let .Some(first) = h.bounds("photo.0") else { assert false; return }
+    let .Some(third) = h.bounds("photo.2") else { assert false; return }
+    assert slider.y < first.y && third.y == first.y && third.x + third.w <= 402.0
+    assert h.bounds("photo.3") is .Some(r) && r.y > first.y
+}
