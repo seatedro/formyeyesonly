@@ -79,6 +79,13 @@ priv fn handle<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(
 /// Opens a window for `app` and runs it until the window closes, first giving it `start`. Returns the
 /// exit status: 0, or 2 when the window could not open.
 pub fn run_ui<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(move app: U, start: Option<A>, options: WindowOptions) -> u8 needs { SurfaceSource, MacWindow, ui.WindowHost, ui.MacUnsafeHost } {
+    run_ui_with<U, A>(move app, start, options) { _ => .None }
+}
+
+/// `run_ui` for an app that needs files or other services, which `update` can't use. An update notes in the
+/// app what it wants; `work` then does it and returns the action that brings the answer, or `.None` when
+/// nothing is left to do. It runs on the main thread after every round of input.
+pub fn run_ui_with<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(move app: U, start: Option<A>, options: WindowOptions, work: (mut U) -> Option<A>) -> u8 needs { SurfaceSource, MacWindow, ui.WindowHost, ui.MacUnsafeHost } {
     let sh = ui.Window.open(options.width, options.height, options.title, ui_theme(options.theme), .Standard { min_w_pt: options.min_width, min_h_pt: options.min_height })
     if !sh.is_open() { return 2 }
     for f in options.fonts { let _ = sh.font(f.0, f.1, 0) }
@@ -91,18 +98,20 @@ pub fn run_ui<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(m
     while open {
         a.cx.scale = scale_of(sh, scene.vp().w)
         a.sync(mut scene)
+        let rested = a.work(mut scene, work)
         carry_out(mut a, mut sh)
         draw_surfaces(mut a, mut sh)
         let kind = scene.step_host(a, mut sh)
         if !(kind is .Idle) || sh.has_pending_submit() || sh.needs_active_disarm(scene.wants_frame()) {
             let _ = sh.present(mut scene, kind, scene.wants_frame())
         }
-        let wait: u64 = if scene.wants_frame_now() { 16 } else { 1000 }
+        let wait: u64 = if !rested { 0 } else if scene.wants_frame_now() { 16 } else { 1000 }
         let n = sh.poll_window(wait, mut events, mut scene, ui.OutlineText {})
         for i in 0..n { if open && !handle(mut a, mut scene, sh, events[i]) { open = false } }
         if scene.quit { open = false }
     }
     let _ = a.offer(mut scene, .Closing)
+    while !a.work(mut scene, work) {}
     carry_out(mut a, mut sh)
     sh.close()
     0
@@ -165,6 +174,12 @@ pub fn Offscreen.click_node<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + s
     o.input(.Down { x, y })
     o.input(.Up { x, y })
     true
+}
+
+/// Does the app's work as `run_ui_with` would.
+pub fn Offscreen.work<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut o: Offscreen<U, A>, work: (mut U) -> Option<A>) needs { SurfaceSource, ui.WindowHost, ui.MacUnsafeHost } {
+    while !o.adapter.work(mut o.scene, work) {}
+    o.settle()
 }
 
 /// Writes what the window would show to a PNG file.

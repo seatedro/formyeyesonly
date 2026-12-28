@@ -176,3 +176,17 @@ test "a picture is drawn without a window" {
         folder.close()?
     }
 }
+
+test "work answers through update, and stops for input when there is much of it" {
+    let h = probe()
+    let left: u64 = 10
+    let work = 0u64
+    let first = h.adapter.work(mut h.scene) { mut app =>
+        if app.picked == .Some(0) || app.keys.len() == 99 { Option<Msg>.None } else { app.text = "worked"; .Some(.Pick(app.points.len())) }
+    }
+    assert first && h.adapter.app.text == "worked" && h.adapter.app.picked == .Some(0)
+    let busy = h.adapter.work(mut h.scene) { _ => work += 1; .Some(.Pick(work)) }
+    assert !busy && work == 8
+    let done = h.adapter.work(mut h.scene) { _ => work += 1; if work > left { .None } else { .Some(.Pick(work)) } }
+    assert done && h.adapter.app.picked == .Some(left)
+}

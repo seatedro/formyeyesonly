@@ -47,6 +47,18 @@ An app's `event` is offered what happens to its window, and answers with an acti
 
 These work in the macOS window. The iOS view offers only sizes and timers, and ignores requests such as `set_title` and `set_clipboard`.
 
+## Files and other services
+
+Blood lets only `main` give out services such as files, so `update` can't use them. An app notes what it wants in its own state, and `run_ui_with` hands that to a closure in `main`, which does it and answers with an action:
+
+```blood
+quark.app.run_ui_with<Editor, Msg>(Editor {}, .None, options) { mut app => do_work(mut app) }
+```
+
+## Lines and shapes
+
+`plot(width, height)` draws lines and filled shapes, such as a histogram or a curve, from points a view computes.
+
 ## Pictures without a window
 
 `Offscreen` runs a real `UiApp` with the real fonts, renderer and surfaces, but draws into memory, so it can run while someone uses the Mac:
