@@ -175,9 +175,9 @@ int main(int argc, char **argv) {
         book_reader_go(r, 3, 0);
         CHECK(book_reader_scroll(r, 137) == 1);
         uint64_t before = drawn(r, 0), section = state(r).section;
-        for (int i = 0; i < 60; i++) book_reader_scroll(r, 611);
-        CHECK(state(r).section > section);
-        for (int i = 0; i < 60; i++) book_reader_scroll(r, -611);
+        int steps = 0;
+        while (state(r).section < section + 2) { CHECK(book_reader_scroll(r, 611) == 1); steps++; }
+        for (int i = 0; i < steps; i++) book_reader_scroll(r, -611);
         CHECK(drawn(r, 0) == before);
         while (book_reader_scroll(r, 5000)) ;
         CHECK(state(r).progress == 1);
