@@ -1,0 +1,213 @@
+/// Elements are plain values a view builds afresh every frame, with Quark's builder names. `A` is
+/// the app's action type.
+namespace quark.ui
+
+/// Every kind of element. Quark has an open `Element` trait behind a boxed trait object; Blood has
+/// no trait objects, so the set is closed here.
+pub enum AnyElement<A> {
+    Div(Div<A>)
+    Text(TextElement)
+    Spacer
+    List(VirtualList<A>)
+    Slider(Slider)
+    TextInput(TextInput)
+    Surface(Surface)
+}
+
+pub trait IntoAnyElement<A> {
+    fn into_any(move e: Self) -> quark.ui.AnyElement<A> from { e }
+}
+
+/// What an element is to assistive tech and tests.
+@derive(Copy, Eq, Show) pub enum SemanticRole { None, Button }
+
+/// A flexbox container.
+pub struct Div<A> {
+    priv style: quark.ElementStyle
+    priv hover: Option<quark.StyleOverride>
+    priv children: Vec<AnyElement<A>>
+    priv on_click: Option<A>
+    priv id: Option<str>
+    priv key: Option<str>
+    priv test_id: Option<str>
+    priv role: SemanticRole
+    priv label: Option<str>
+}
+
+pub fn div<A>() -> Div<A> {
+    Div {
+        style: quark.ElementStyle {}, hover: .None, children: [], on_click: .None
+        id: .None, key: .None, test_id: .None, role: .None, label: .None
+    }
+}
+
+impl<A> IntoAnyElement<A> for Div<A> { fn into_any(move e: Div<A>) -> AnyElement<A> { .Div(move e) } }
+impl<A> IntoAnyElement<A> for VirtualList<A> { fn into_any(move e: VirtualList<A>) -> AnyElement<A> { .List(move e) } }
+impl<A> IntoAnyElement<A> for Slider { fn into_any(move e: Slider) -> AnyElement<A> { .Slider(move e) } }
+impl<A> IntoAnyElement<A> for TextInput { fn into_any(move e: TextInput) -> AnyElement<A> { .TextInput(move e) } }
+impl<A> IntoAnyElement<A> for Surface { fn into_any(move e: Surface) -> AnyElement<A> { .Surface(e) } }
+impl<A> IntoAnyElement<A> for TextElement { fn into_any(move e: TextElement) -> AnyElement<A> { .Text(move e) } }
+impl<A> IntoAnyElement<A> for AnyElement<A> { fn into_any(move e: AnyElement<A>) -> AnyElement<A> { e } }
+
+/// Empty space that takes what its siblings leave.
+@derive(Copy) pub struct Spacer {}
+
+pub fn spacer() -> Spacer { Spacer {} }
+
+impl<A> IntoAnyElement<A> for Spacer { fn into_any(move _e: Spacer) -> AnyElement<A> { .Spacer } }
+
+pub fn Div.child<A, E: IntoAnyElement<A>>(move d: Div<A>, move child: E) -> Div<A> { d.children.push(child.into_any()); d }
+
+pub fn Div.optional_child<A, E: IntoAnyElement<A>>(move d: Div<A>, move child: Option<E>) -> Div<A> {
+    if move child is .Some(e) { d.children.push(e.into_any()) }
+    d
+}
+
+pub fn Div.children<A>(move d: Div<A>, move children: Vec<AnyElement<A>>) -> Div<A> {
+    for c in move children { d.children.push(move c) }
+    d
+}
+
+/// Emits `action` on a click or tap, when the button or finger comes up. Quark fires on press.
+pub fn Div.on_click<A>(move d: Div<A>, move action: A) -> Div<A> {
+    d.on_click = .Some(move action)
+    d
+}
+
+/// Style changes while the pointer is over this element.
+pub fn Div.hover<A>(move d: Div<A>, f: quark.StyleOverride -> quark.StyleOverride) -> Div<A> {
+    d.hover = .Some(f(quark.StyleOverride {}))
+    d
+}
+
+/// Identity across frames, wherever the element moves in the tree.
+pub fn Div.id<A>(move d: Div<A>, move id: str) -> Div<A> { d.id = .Some(move id); d }
+
+/// Identity among siblings, for children that are reordered.
+pub fn Div.key<A>(move d: Div<A>, move key: str) -> Div<A> { d.key = .Some(move key); d }
+
+pub fn Div.test_id<A>(move d: Div<A>, move id: str) -> Div<A> { d.test_id = .Some(move id); d }
+pub fn Div.semantic_role<A>(move d: Div<A>, role: SemanticRole) -> Div<A> { d.role = role; d }
+pub fn Div.accessibility_label<A>(move d: Div<A>, move label: str) -> Div<A> { d.label = .Some(move label); d }
+
+pub fn Div.flex_row<A>(move d: Div<A>) -> Div<A> { d.style.layout.direction = .Row; d }
+pub fn Div.flex_col<A>(move d: Div<A>) -> Div<A> { d.style.layout.direction = .Column; d }
+pub fn Div.flex_1<A>(move d: Div<A>) -> Div<A> { d.style.layout.flex_grow = 1.0; d }
+pub fn Div.flex_grow<A>(move d: Div<A>) -> Div<A> { d.style.layout.flex_grow = 1.0; d }
+
+pub fn Div.items_start<A>(move d: Div<A>) -> Div<A> { d.style.layout.align_items = .Start; d }
+pub fn Div.items_center<A>(move d: Div<A>) -> Div<A> { d.style.layout.align_items = .Center; d }
+pub fn Div.items_end<A>(move d: Div<A>) -> Div<A> { d.style.layout.align_items = .End; d }
+pub fn Div.items_stretch<A>(move d: Div<A>) -> Div<A> { d.style.layout.align_items = .Stretch; d }
+pub fn Div.justify_center<A>(move d: Div<A>) -> Div<A> { d.style.layout.justify_content = .Center; d }
+pub fn Div.justify_end<A>(move d: Div<A>) -> Div<A> { d.style.layout.justify_content = .End; d }
+pub fn Div.justify_between<A>(move d: Div<A>) -> Div<A> { d.style.layout.justify_content = .SpaceBetween; d }
+
+pub fn Div.w<A>(move d: Div<A>, v: f32) -> Div<A> { d.style.layout.width = .Length(v); d }
+pub fn Div.h<A>(move d: Div<A>, v: f32) -> Div<A> { d.style.layout.height = .Length(v); d }
+pub fn Div.w_full<A>(move d: Div<A>) -> Div<A> { d.style.layout.width = .Percent(1.0); d }
+pub fn Div.h_full<A>(move d: Div<A>) -> Div<A> { d.style.layout.height = .Percent(1.0); d }
+pub fn Div.min_w<A>(move d: Div<A>, v: f32) -> Div<A> { d.style.layout.min_width = .Length(v); d }
+pub fn Div.min_h<A>(move d: Div<A>, v: f32) -> Div<A> { d.style.layout.min_height = .Length(v); d }
+pub fn Div.gap<A>(move d: Div<A>, v: f32) -> Div<A> { d.style.layout.gap = v; d }
+pub fn Div.p<A>(move d: Div<A>, v: f32) -> Div<A> {
+    d.style.layout.padding = quark.Edges { left: v, top: v, right: v, bottom: v }
+    d
+}
+pub fn Div.px<A>(move d: Div<A>, v: f32) -> Div<A> {
+    d.style.layout.padding.left = v
+    d.style.layout.padding.right = v
+    d
+}
+pub fn Div.py<A>(move d: Div<A>, v: f32) -> Div<A> {
+    d.style.layout.padding.top = v
+    d.style.layout.padding.bottom = v
+    d
+}
+pub fn Div.overflow_hidden<A>(move d: Div<A>) -> Div<A> { d.style.layout.clips = true; d }
+
+pub fn Div.bg<A>(move d: Div<A>, color: quark.Color) -> Div<A> { d.style.background = .Some(color); d }
+pub fn Div.border<A>(move d: Div<A>, width: f32, color: quark.Color) -> Div<A> {
+    d.style.border_width = width
+    d.style.border_color = .Some(color)
+    d
+}
+pub fn Div.rounded<A>(move d: Div<A>, radius: f32) -> Div<A> { d.style.corner_radius = radius; d }
+pub fn Div.opacity<A>(move d: Div<A>, v: f32) -> Div<A> { d.style.opacity = v; d }
+pub fn Div.text_color<A>(move d: Div<A>, color: quark.Color) -> Div<A> { d.style.text_color = .Some(color); d }
+
+/// One line of text at its natural size.
+pub struct TextElement {
+    priv content: str
+    priv font_size: Option<f32> = .None
+    priv weight: quark.FontWeight = .Normal
+    priv color: Option<quark.Color> = .None
+}
+
+pub fn text(move content: str) -> TextElement { TextElement { content } }
+pub fn TextElement.size(move t: TextElement, size: f32) -> TextElement { t.font_size = .Some(size); t }
+pub fn TextElement.medium(move t: TextElement) -> TextElement { t.weight = .Medium; t }
+pub fn TextElement.semibold(move t: TextElement) -> TextElement { t.weight = .Semibold; t }
+pub fn TextElement.bold(move t: TextElement) -> TextElement { t.weight = .Bold; t }
+pub fn TextElement.color(move t: TextElement, color: quark.Color) -> TextElement { t.color = .Some(color); t }
+
+/// The rows of a long list worth building now, from `ViewContext.window`.
+@derive(Copy, Eq, Show)
+pub struct ListWindow {
+    pub first: u64
+    pub end: u64
+    pub count: u64
+    pub row_height: f32
+}
+
+/// A scrolling column of `count` equal rows that holds only the rows of its window. Give it a child
+/// for each of `first..end`.
+pub struct VirtualList<A> {
+    priv id: str
+    priv window: ListWindow
+    priv rows: Vec<AnyElement<A>>
+}
+
+pub fn virtual_list<A>(move id: str, window: ListWindow) -> VirtualList<A> { VirtualList { id, window, rows: [] } }
+
+pub fn VirtualList.child<A, E: IntoAnyElement<A>>(move l: VirtualList<A>, move row: E) -> VirtualList<A> { l.rows.push(row.into_any()); l }
+
+/// Makes the action for a control that carries a value, from the control's id. Quark stores a function
+/// on the element; Blood 0.0.24 refuses `Div.child` when one element stores that and another an action.
+pub trait InputAction {
+    fn slid(id: str, value: f32) -> Self
+    fn typed(id: str, move text: str) -> Self
+}
+
+/// A horizontal slider over 0 to 1. Moving it emits `InputAction.slid`.
+pub struct Slider {
+    priv id: str
+    priv label: str
+    priv value: f32
+    priv width: f32 = 180.0
+}
+
+pub fn slider(move id: str, move label: str, value: f32) -> Slider { Slider { id, label, value } }
+
+pub fn Slider.w(move s: Slider, width: f32) -> Slider { s.width = width; s }
+
+/// A single-line text field over a value the app owns. The caret, selection and undo history live in
+/// `ui`, keyed by `id`. Editing it emits
+/// `InputAction.typed`.
+pub struct TextInput {
+    priv id: str
+    priv label: str
+    priv value: str
+}
+
+pub fn text_input(move id: str, move label: str, move value: str) -> TextInput { TextInput { id, label, value } }
+
+/// A box that shows the Metal texture bound to external slot `slot`, stretched over it.
+@derive(Copy)
+pub struct Surface {
+    priv slot: u32
+    priv width: f32
+    priv height: f32
+}
+
+pub fn surface(slot: u32, width: f32, height: f32) -> Surface { Surface { slot, width, height } }

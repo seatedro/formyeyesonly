@@ -1,0 +1,47 @@
+namespace quark.app
+
+/// Drives a `UiApp` with no window, GPU or fonts, through the same adapter a window uses. Every
+/// character is as wide as `ui.OutlineText` makes it.
+pub struct UiTestHarness<U, A> {
+    pub adapter: UiAdapter<U, A>
+    pub scene: ui.Scene<A>
+    priv shell: ui.FakeShell
+}
+
+pub fn UiTestHarness.new<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(move app: U, theme: quark.ui.Theme, width: f32, height: f32) -> UiTestHarness<U, A> {
+    let h = UiTestHarness {
+        adapter: UiAdapter.new<U, A>(move app, theme, width, height)
+        scene: ui.Scene.new<A>(width, height), shell: ui.FakeShell {}
+    }
+    h.settle()
+    h
+}
+
+/// Steps until nothing is left to build.
+pub fn UiTestHarness.settle<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut h: UiTestHarness<U, A>) {
+    for _ in 0..3 {
+        h.adapter.sync(mut h.scene)
+        let _ = h.scene.step(h.adapter, mut h.shell, ui.OutlineText {})
+    }
+}
+
+pub fn UiTestHarness.input<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut h: UiTestHarness<U, A>, ev: ui.Input) {
+    h.scene.input(mut h.adapter, ev)
+    h.settle()
+}
+
+/// Where the element with this test id or id is, or `.None` when it is not built.
+pub fn UiTestHarness.bounds<U, A>(h: UiTestHarness<U, A>, name: str) -> Option<ui.Rect> {
+    let by_test = quark.ui.find_test_id(h.adapter.root, name)
+    h.scene.rect_of(if by_test.is_none() { quark.ui.find_id(h.adapter.root, name) } else { by_test })
+}
+
+/// Clicks the middle of the element with this test id or id; false when there is none.
+pub fn UiTestHarness.click_node<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut h: UiTestHarness<U, A>, name: str) -> bool {
+    let .Some(r) = h.bounds(name) else { return false }
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    h.input(.Move { x, y })
+    h.input(.Down { x, y })
+    h.input(.Up { x, y })
+    true
+}

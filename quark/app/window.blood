@@ -1,0 +1,39 @@
+namespace quark.app
+
+pub struct WindowOptions {
+    pub title: str
+    pub width: f32 = 800.0
+    pub height: f32 = 600.0
+}
+
+/// Draws the surfaces updates asked for and binds their textures. `ui` samples them in place.
+priv fn draw_surfaces<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut a: UiAdapter<U, A>, mut sh: ui.Window) needs { SurfaceSource, ui.WindowHost, ui.MacUnsafeHost } {
+    for d in a.draws {
+        let texture = SurfaceSource.render(d.slot, d.params.view_of())
+        if texture != 0 && ui.ExternalSlot.new(d.slot) is .Some(slot) { let _ = sh.bind_external(slot, .MetalTexture, texture, true) }
+    }
+    a.draws.clear()
+}
+
+/// Opens a window for `app` and runs it until the window closes, first giving it `start`. Returns the
+/// exit status: 0, or 2 when the window could not open.
+pub fn run_ui<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(move app: U, start: Option<A>, options: WindowOptions) -> u8 needs { SurfaceSource, ui.WindowHost, ui.MacUnsafeHost } {
+    let sh = ui.Window.open(options.width, options.height, options.title, .Dark, .Standard {})
+    if !sh.is_open() { return 2 }
+    let scene = ui.Scene.new<A>(options.width, options.height)
+    let a = UiAdapter.new<U, A>(move app, quark.ui.Theme.default_dark(), options.width, options.height)
+    if start is .Some(action) { ui.dispatch(mut scene, mut a, action.clone()) }
+    let events: [ui.engine.HostEvent; 32] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 32]
+    loop {
+        a.sync(mut scene)
+        draw_surfaces(mut a, mut sh)
+        let kind = scene.step_host(a, mut sh)
+        if !(kind is .Idle) || sh.has_pending_submit() || sh.needs_active_disarm(scene.wants_frame()) {
+            let _ = sh.present(mut scene, kind, scene.wants_frame())
+        }
+        let wait: u64 = if scene.wants_frame_now() { 16 } else { 1000 }
+        if !sh.poll_inputs(wait, mut events, mut scene, mut a, ui.OutlineText {}) { break }
+    }
+    sh.close()
+    0
+}

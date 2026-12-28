@@ -1,0 +1,192 @@
+/// Declares a Quark element tree to Blood's `ui`, which lays it out, paints it and routes its input.
+namespace quark.ui
+
+/// What a parent hands down.
+@derive(Copy)
+priv struct Parent {
+    row: bool
+    stretch: bool
+    text_color: quark.Color
+    theme: Theme
+}
+
+priv fn color(c: quark.Color) -> ui.Color { ui.Color.srgb(c.r, c.g, c.b, c.a.to_f32() / 255.0) }
+
+priv fn face(w: quark.FontWeight) -> u8 {
+    match w {
+        .Normal => ui.FACE_REGULAR
+        .Medium => ui.FACE_MEDIUM
+        .Semibold => ui.FACE_SEMIBOLD
+        .Bold => ui.FACE_BOLD
+    }
+}
+
+/// `ui` has no fractions of a parent, so a percentage fills.
+priv fn sizing(d: quark.Dimension, fills: bool) -> ui.Sizing {
+    match d {
+        .Length(pt) => .Fixed { pt }
+        .Percent(_) => .Fill
+        .Auto => if fills { .Fill } else { .Hug }
+    }
+}
+
+priv fn least(d: quark.Dimension) -> f32 { if d is .Length(pt) { pt } else { 0.0 } }
+
+priv fn align(a: quark.AlignItems) -> ui.Align {
+    match a { .Stretch => .Start, .Start => .Start, .Center => .Center, .End => .End }
+}
+
+priv fn justify(j: quark.JustifyContent) -> ui.Justify {
+    match j { .Start => .Start, .Center => .Center, .End => .End, .SpaceBetween => .SpaceBetween }
+}
+
+/// The name of child `position` among its siblings.
+priv fn name_of<A>(e: AnyElement<A>, position: u64) -> str {
+    match e {
+        .Div(d) => if d.id is .Some(id) { id.clone() } else if d.key is .Some(key) { key.clone() } else { "$position" }
+        .List(l) => l.id.clone()
+        .Slider(s) => s.id.clone()
+        .TextInput(t) => t.id.clone()
+        .Text(_) => "$position"
+        .Spacer => "$position"
+        .Surface(_) => "$position"
+    }
+}
+
+/// The `ui` identity of the first element `is_it` accepts, or none.
+priv fn find_in<A>(e: AnyElement<A>, parent: ui.Id, position: u64, is_it: AnyElement<A> -> bool) -> ui.Id {
+    let id = parent.child(name_of(e, position))
+    if is_it(e) { return id }
+    match e {
+        .Div(d) => {
+            for i in 0..d.children.len() {
+                let hit = find_in(d.children[i], id, i, is_it)
+                if !hit.is_none() { return hit }
+            }
+        }
+        .List(l) => {
+            for i in 0..l.rows.len() {
+                let hit = find_in(l.rows[i], id, l.window.first + i, is_it)
+                if !hit.is_none() { return hit }
+            }
+        }
+        _ => {}
+    }
+    ui.Id.none()
+}
+
+pub fn find_test_id<A>(root: AnyElement<A>, id: str) -> ui.Id {
+    find_in(root, ui.Id.root(), 0, { e => if e is .Div(d) { if d.test_id is .Some(t) { t == id } else { false } } else { false } })
+}
+
+pub fn find_id<A>(root: AnyElement<A>, id: str) -> ui.Id { find_in(root, ui.Id.root(), 0, { e => name_of(e, 0) == id }) }
+
+/// The id of the text input whose `ui` identity is `id`.
+pub fn text_input_name<A>(root: AnyElement<A>, id: ui.Id) -> Option<str> {
+    if id.is_none() { .None } else { text_input_in(root, ui.Id.root(), 0, id) }
+}
+
+priv fn text_input_in<A>(e: AnyElement<A>, parent: ui.Id, position: u64, id: ui.Id) -> Option<str> {
+    match e {
+        .TextInput(t) => if parent.child(t.id) == id { return .Some(t.id.clone()) }
+        .Div(d) => {
+            let here = parent.child(name_of(e, position))
+            for i in 0..d.children.len() { if text_input_in(d.children[i], here, i, id) is .Some(name) { return .Some(name.clone()) } }
+        }
+        _ => {}
+    }
+    .None
+}
+
+/// Calls `f` with each list's identity, name and window.
+pub fn each_list<A>(root: AnyElement<A>, f: (ui.Id, str, ListWindow) -> ()) { each_list_in(root, ui.Id.root(), 0, f) }
+
+priv fn each_list_in<A>(e: AnyElement<A>, parent: ui.Id, position: u64, f: (ui.Id, str, ListWindow) -> ()) {
+    match e {
+        .Div(d) => {
+            let id = parent.child(name_of(e, position))
+            for i in 0..d.children.len() { each_list_in(d.children[i], id, i, f) }
+        }
+        .List(l) => f(parent.child(l.id), l.id, l.window)
+        _ => {}
+    }
+}
+
+/// Declares `root` into `v`.
+pub fn lower<A: InputAction + std.Clone + std.Storable>(root: AnyElement<A>, mut v: ui.View<A>, theme: Theme) {
+    declare(root, mut v, 0, Parent { row: false, stretch: true, text_color: theme.colors.text, theme })
+}
+
+priv fn declare<A: InputAction + std.Clone + std.Storable>(e: AnyElement<A>, mut v: ui.View<A>, position: u64, p: Parent) {
+    let name = name_of(e, position)
+    match e {
+        .Div(d) => declare_div(d, mut v, name, p)
+        .Text(t) => {
+            let style = v.style(ui.Style {
+                font: ui.Font.sized(t.font_size ?? p.theme.ui_font_size, face(t.weight))
+                color: .Some(color(t.color ?? p.text_color))
+            })
+            v.text(name, t.content, style)
+        }
+        .Spacer => v.rect(name, ui.Box.fill())
+        .List(l) => {
+            let g = v.open_scroll(name, ui.Box { w: .Fill, h: .Fill })
+            let w = l.window
+            v.rect("before", ui.Box { h: .Fixed { pt: w.first.to_f32() * w.row_height } })
+            for i in 0..l.rows.len() {
+                declare(l.rows[i], mut v, w.first + i, Parent { row: false, stretch: true, ..p })
+            }
+            v.rect("after", ui.Box { h: .Fixed { pt: (w.count - w.end).to_f32() * w.row_height } })
+            v.end(move g)
+        }
+        .Slider(s) => {
+            ui.kit.slider(mut v, name, s.label, s.value, ui.kit.SliderSpec { width: s.width }, .Dark, { x => InputAction.slid<A>(s.id, x) })
+        }
+        .TextInput(t) => {
+            let c = p.theme.colors
+            let style = v.style(ui.Style {
+                pad: ui.Insets.xy(10.0, 0.0), radius: 6.0, bg: .Some(color(c.surface)), color: .Some(color(c.text))
+                border_w: 1.0, border: .Some(color(c.border)), font: ui.Font.sized(p.theme.ui_font_size, ui.FACE_REGULAR)
+            })
+            v.field(name, t.label, t.value, ui.FieldSpec { h: .Fixed { pt: p.theme.control_height }, style }, { move text => InputAction.typed<A>(t.id, move text) })
+        }
+        .Surface(s) => {
+            let image = if ui.ExternalSlot.new(s.slot) is .Some(slot) { ui.ImageId.external(slot) } else { ui.ImageId.none() }
+            v.image(name, ui.Size { w: s.width, h: s.height }, image)
+        }
+    }
+}
+
+priv fn declare_div<A: InputAction + std.Clone + std.Storable>(d: Div<A>, mut v: ui.View<A>, name: str, p: Parent) {
+    let s = d.style
+    let l = s.layout
+    let over = d.hover ?? quark.StyleOverride {}
+    let style = v.style(ui.Style {
+        radius: s.corner_radius
+        bg: if s.background is .Some(c) { .Some(color(c)) } else if d.on_click is .Some(_) { .Some(ui.Color.clear()) } else { .None }
+        hover_bg: if over.background is .Some(c) { .Some(color(c)) } else { .None }
+        border_w: s.border_width
+        border: if s.border_color is .Some(c) { .Some(color(c)) } else { .None }
+        hover_border: if over.border_color is .Some(c) { .Some(color(c)) } else { .None }
+        opacity: s.opacity
+        hover_opacity: over.opacity
+        clip_children: l.clips
+    })
+    let grows = l.flex_grow > 0.0
+    let b = ui.Box {
+        w: sizing(l.width, if p.row { grows } else { p.stretch })
+        h: sizing(l.height, if p.row { p.stretch } else { grows })
+        min_w: least(l.min_width), min_h: least(l.min_height)
+        gap: l.gap, align: align(l.align_items), justify: justify(l.justify_content), style
+        pad: ui.Insets { left: l.padding.left, top: l.padding.top, right: l.padding.right, bottom: l.padding.bottom }
+    }
+    let row = l.direction == .Row
+    let g = if row { v.open_row(name, b) } else { v.open_col(name, b) }
+    if d.on_click is .Some(action) {
+        v.on_click(action.clone())
+        if d.label is .Some(label) { v.describe_click_label(label) }
+    }
+    let inner = Parent { row, stretch: l.align_items == .Stretch, text_color: s.text_color ?? p.text_color, theme: p.theme }
+    for i in 0..d.children.len() { declare(d.children[i], mut v, i, inner) }
+    v.end(move g)
+}

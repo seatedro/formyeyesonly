@@ -1,0 +1,5 @@
+/// Quark's core data: geometry, color, identity, style, the hit table and the scene.
+Package {
+    name: "quark"
+    caps: []
+}

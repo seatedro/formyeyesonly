@@ -1,0 +1,79 @@
+/// Style as plain data: what layout and paint read from an element.
+namespace quark
+
+@derive(Copy, Eq) pub enum FontWeight { Normal, Medium, Semibold, Bold }
+@derive(Copy, Eq) pub enum FlexDirection { Row, Column }
+@derive(Copy, Eq) pub enum AlignItems { Stretch, Start, Center, End }
+@derive(Copy, Eq) pub enum JustifyContent { Start, Center, End, SpaceBetween }
+
+@derive(Copy, Eq)
+pub enum Dimension {
+    Auto
+    Length(f32)
+    /// A fraction of the parent's inner size, 0 to 1.
+    Percent(f32)
+}
+
+@derive(Copy, Eq)
+pub struct Edges {
+    pub left: f32 = 0.0
+    pub top: f32 = 0.0
+    pub right: f32 = 0.0
+    pub bottom: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct LayoutStyle {
+    pub direction: FlexDirection = .Row
+    pub align_items: AlignItems = .Stretch
+    pub justify_content: JustifyContent = .Start
+    pub width: Dimension = .Auto
+    pub height: Dimension = .Auto
+    pub min_width: Dimension = .Auto
+    pub min_height: Dimension = .Auto
+    pub padding: Edges = Edges {}
+    pub gap: f32 = 0.0
+    pub flex_grow: f32 = 0.0
+    pub flex_shrink: f32 = 1.0
+    pub flex_basis: Dimension = .Auto
+    pub clips: bool = false
+}
+
+@derive(Copy)
+pub struct ElementStyle {
+    pub layout: LayoutStyle = LayoutStyle {}
+    pub background: Option<Color> = .None
+    pub border_color: Option<Color> = .None
+    pub border_width: f32 = 0.0
+    pub corner_radius: f32 = 0.0
+    pub opacity: f32 = 1.0
+    /// Text color handed down to descendants.
+    pub text_color: Option<Color> = .None
+}
+
+/// What a state such as hover changes; unset fields keep the base value.
+@derive(Copy)
+pub struct StyleOverride {
+    pub background: Option<Color> = .None
+    pub border_color: Option<Color> = .None
+    pub corner_radius: Option<f32> = .None
+    pub opacity: Option<f32> = .None
+    pub text_color: Option<Color> = .None
+}
+
+pub fn StyleOverride.bg(o: StyleOverride, color: Color) -> StyleOverride { StyleOverride { background: .Some(color), ..o } }
+pub fn StyleOverride.border_color(o: StyleOverride, color: Color) -> StyleOverride { StyleOverride { border_color: .Some(color), ..o } }
+pub fn StyleOverride.rounded(o: StyleOverride, radius: f32) -> StyleOverride { StyleOverride { corner_radius: .Some(radius), ..o } }
+pub fn StyleOverride.opacity(o: StyleOverride, opacity: f32) -> StyleOverride { StyleOverride { opacity: .Some(opacity), ..o } }
+pub fn StyleOverride.text_color(o: StyleOverride, color: Color) -> StyleOverride { StyleOverride { text_color: .Some(color), ..o } }
+
+pub fn apply_override(base: ElementStyle, o: StyleOverride) -> ElementStyle {
+    ElementStyle {
+        background: if o.background is .Some(_) { o.background } else { base.background }
+        border_color: if o.border_color is .Some(_) { o.border_color } else { base.border_color }
+        corner_radius: o.corner_radius ?? base.corner_radius
+        opacity: o.opacity ?? base.opacity
+        text_color: if o.text_color is .Some(_) { o.text_color } else { base.text_color }
+        ..base
+    }
+}

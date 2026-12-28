@@ -1,0 +1,21 @@
+namespace quark
+
+/// sRGB with straight alpha.
+@derive(Copy, Eq, Show)
+pub struct Color {
+    pub r: u8 = 0
+    pub g: u8 = 0
+    pub b: u8 = 0
+    pub a: u8 = 0
+}
+
+pub fn Color.rgba(r: u8, g: u8, b: u8, a: u8) -> Color { Color { r, g, b, a } }
+
+pub fn Color.rgb(hex: u32) -> Color {
+    Color { r: ((hex >> 16) & 255).to_u8(), g: ((hex >> 8) & 255).to_u8(), b: (hex & 255).to_u8(), a: 255 }
+}
+
+pub fn Color.with_opacity(c: Color, opacity: f32) -> Color {
+    let a = c.a.to_f32() * std.num.clamp(opacity, 0.0, 1.0)
+    Color { a: (a + 0.5).to_u8(), ..c }
+}

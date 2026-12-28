@@ -1,0 +1,97 @@
+namespace gallery
+
+pub const PHOTOS: u64 = 1000
+pub const PREVIEW: u32 = 1
+
+pub enum Msg {
+    Open(u64)
+    Exposure(f32)
+    Caption(str)
+}
+
+impl quark.ui.InputAction for Msg {
+    fn slid(_id: str, value: f32) -> Msg { .Exposure(value) }
+    fn typed(_id: str, move text: str) -> Msg { .Caption(move text) }
+}
+
+pub extern service Engine {
+    /// Renders a photo and returns a finished `id<MTLTexture>`, or 0.
+    fn render(photo: u32, stops: f32) -> u64 = "gallery_engine_render"
+}
+
+pub layer EngineSource: quark.app.SurfaceSource needs { Engine } {
+    fn render(_slot: u32, params: [f32]) -> u64 { Engine.render(params[0].to_u32(), params[1]) }
+}
+
+pub struct Gallery {
+    pub photo: u64 = 0
+    /// 0 to 1, for two stops down to two stops up.
+    pub exposure: f32 = 0.5
+    pub caption: str = ""
+}
+
+pub fn Gallery.stops(g: Gallery) -> f32 { (g.exposure - 0.5) * 4.0 }
+
+impl quark.app.UiApp<Msg> for Gallery {
+    fn view(app: Gallery, cx: quark.app.ViewContext) -> quark.ui.AnyElement<Msg> {
+        let (width, height) = cx.size()
+        let colors = cx.theme.colors
+        let page = quark.ui.div<Msg>().w(width).h(height).bg(colors.background)
+        if width >= 700.0 {
+            let side: f32 = 380.0
+            page.child(photos(app, cx, width - side)).child(controls(app, cx, side)).into_any()
+        } else {
+            page.flex_col().child(controls(app, cx, width)).child(photos(app, cx, width)).into_any()
+        }
+    }
+
+    fn update(mut app: Gallery, move action: Msg, mut cx: quark.app.UiContext) {
+        match move action {
+            .Open(photo) => app.photo = photo
+            .Exposure(value) => app.exposure = value
+            .Caption(text) => { app.caption = move text; return }
+        }
+        cx.draw_surface(PREVIEW, [app.photo.to_f32(), app.stops()])
+    }
+}
+
+/// The grid, as a virtual list of rows of tiles.
+priv fn photos(app: Gallery, cx: quark.app.ViewContext, width: f32) -> quark.ui.Div<Msg> {
+    let gap: f32 = 4.0
+    let columns = std.num.max((width / 130.0).to_u64(), 3)
+    let tile = std.f32.floor((width - gap * (columns + 1).to_f32()) / columns.to_f32())
+    let window = cx.window("photos", (PHOTOS + columns - 1) / columns, tile + gap)
+    let list = quark.ui.virtual_list<Msg>("photos", window)
+    for r in window.first..window.end {
+        let row = quark.ui.div<Msg>().key("$r").h(tile + gap).px(gap).gap(gap)
+        for i in r * columns..std.num.min((r + 1) * columns, PHOTOS) { row = row.child(tile_of(app, cx.theme, i, tile)) }
+        list = list.child(move row)
+    }
+    quark.ui.div<Msg>().id("grid").w(width).flex_1().flex_col().child(move list)
+}
+
+priv fn tile_of(app: Gallery, theme: quark.ui.Theme, i: u64, size: f32) -> quark.ui.Div<Msg> {
+    let hue = (i * 47 % 360).to_f32()
+    let border = if i == app.photo { theme.colors.text_strong } else { quark.ui.oklch(0.40, 0.07, hue) }
+    quark.ui.div<Msg>().key("$i").test_id("photo.$i")
+        .semantic_role(.Button).accessibility_label("Photo ${i + 1}")
+        .on_click(.Open(i))
+        .w(size).h(size).p(6.0).flex_col().justify_end().rounded(4.0)
+        .bg(quark.ui.oklch(0.40, 0.07, hue)).border(2.0, border)
+        .hover { s => s.opacity(0.85) }
+        .child(quark.ui.text("${i + 1}").size(11.0))
+}
+
+priv fn controls(app: Gallery, cx: quark.app.ViewContext, width: f32) -> quark.ui.Div<Msg> {
+    let colors = cx.theme.colors
+    let inner = width - 32.0
+    let stops = std.f32.round(app.stops() * 100.0) / 100.0
+    quark.ui.div<Msg>().id("controls").w(width).flex_col().p(16.0).gap(12.0)
+        .child(quark.ui.surface(PREVIEW, inner, std.f32.round(inner * 2.0 / 3.0)))
+        .child(quark.ui.div<Msg>()
+            .child(quark.ui.text("Exposure").color(colors.text_muted))
+            .child(quark.ui.spacer())
+            .child(quark.ui.text("$stops EV")))
+        .child(quark.ui.slider("exposure", "Exposure", app.exposure).w(inner))
+        .child(quark.ui.text_input("caption", "Caption", app.caption.clone()))
+}

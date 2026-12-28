@@ -1,0 +1,50 @@
+namespace quark.app
+
+/// The UIKit view in `ios/QuarkViewController.m`.
+pub extern service IosHost {
+    /// Shows `texture`, an `id<MTLTexture>`, in external slot `slot` of the view drawing `handle`.
+    fn bind_surface(handle: u64, slot: u32, texture: u64) -> bool = "quark_ios_bind_surface"
+}
+
+/// The longest text a field takes, in bytes.
+priv const FIELD_BYTES: u32 = 4096
+
+/// A `UiApp` in a UIKit view. The view owns the run loop and calls `event` for each input and
+/// display tick.
+pub struct IosApp<U, A> {
+    priv adapter: UiAdapter<U, A>
+    priv surface: ui.ios.Surface<A>
+}
+
+pub fn IosApp.new<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(move app: U, start: Option<A>) -> IosApp<U, A> {
+    let h = IosApp {
+        adapter: UiAdapter.new<U, A>(move app, quark.ui.Theme.default_dark().touch(), 1.0, 1.0)
+        surface: ui.ios.Surface.new<A>(1024, .Dark)
+    }
+    if start is .Some(action) { ui.dispatch(mut h.surface.window, mut h.adapter, action.clone()) }
+    h
+}
+
+/// Handles one event from the view and returns what it wants next, as `ui.ios.Surface.requests`.
+pub fn IosApp.event<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut h: IosApp<U, A>, handle: u64, ev: ui.engine.HostEvent, text: [u8]) -> u32 needs { SurfaceSource, IosHost, ui.WindowHost } {
+    if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
+        // UIKit edits its own copy of the field and sends all of it.
+        if quark.ui.text_input_name(h.adapter.root, h.surface.window.focused()) is .Some(id) {
+            ui.dispatch(mut h.surface.window, mut h.adapter, quark.ui.InputAction.typed<A>(id, std.text.from_utf8(text.to_vec()) ?? ""))
+        }
+    } else {
+        ui.ios.route(mut h.surface.window, mut h.adapter, ev)
+    }
+    // Moves and scrolls can come faster than the display, so they wait for its tick.
+    if ev.kind != ui.engine.EV_MOVE && ev.kind != ui.engine.EV_SCROLL {
+        h.adapter.sync(mut h.surface.window)
+        for d in h.adapter.draws {
+            let texture = SurfaceSource.render(d.slot, d.params.view_of())
+            if texture != 0 { let _ = IosHost.bind_surface(handle, d.slot, texture) }
+        }
+        h.adapter.draws.clear()
+        h.surface.frame(h.adapter, handle)
+    }
+    let editing = quark.ui.text_input_name(h.adapter.root, h.surface.window.focused()) is .Some(_)
+    h.surface.requests(if editing { FIELD_BYTES } else { 0 }, false)
+}
