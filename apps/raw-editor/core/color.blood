@@ -1,0 +1,101 @@
+/// White balance and colour space matrices. All matrices are row-major 3x3.
+namespace rawcore
+
+pub const WORKING_FROM_XYZ: [f64; 9] = [
+    1.7166511879712674, -0.35567078377639233, -0.25336628137365974,
+    -0.6666843518324892, 1.6164812366349395, 0.01576854581391113,
+    0.017639857445310783, -0.042770613257808524, 0.9421031212354738,
+]
+pub const XYZ_FROM_WORKING: [f64; 9] = [
+    0.6369580483012914, 0.14461690358620832, 0.1688809751641721,
+    0.2627002120112671, 0.6779980715188708, 0.05930171646986196,
+    0.0, 0.028072693049087428, 1.060985057710791,
+]
+priv const SRGB_FROM_XYZ: [f64; 9] = [
+    3.2409699419045226, -1.537383177570094, -0.4986107602930034,
+    -0.9692436362808796, 1.8759675015077202, 0.04155505740717559,
+    0.05563007969699366, -0.20397695888897652, 1.0569715142428786,
+]
+priv const P3_FROM_XYZ: [f64; 9] = [
+    2.493496911941425, -0.9313836179191239, -0.40271078445071684,
+    -0.8294889695615747, 1.7626640603183463, 0.023624685841943577,
+    0.03584583024378447, -0.07617238926804182, 0.9568845240076872,
+]
+priv const BRADFORD: [f64; 9] = [
+    0.8951, 0.2664, -0.1614,
+    -0.7502, 1.7135, 0.0367,
+    0.0389, -0.0685, 1.0296,
+]
+priv const BRADFORD_INVERSE: [f64; 9] = [
+    0.9869929054667123, -0.14705425642099013, 0.15996265166373122,
+    0.43230526972339456, 0.5183602715367776, 0.0492912282128556,
+    -0.008528664575177328, 0.04004282165408487, 0.9684866957875502,
+]
+
+pub fn mul3(a: [f64; 9], b: [f64; 9]) -> [f64; 9] {
+    let out: [f64; 9] = [0.0; 9]
+    for r in 0u64..3 {
+        for c in 0u64..3 {
+            out[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c]
+        }
+    }
+    out
+}
+
+pub fn apply3(m: [f64; 9], v: [f64; 3]) -> [f64; 3] {
+    [
+        m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+        m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+        m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
+    ]
+}
+
+/// The CIE 1960 (u, v) of a black body (Krystek's fit, good from 1000 K to 15000 K).
+priv fn planck_uv(t: f64) -> (f64, f64) {
+    let u = (0.860117757 + 0.000154118254 * t + 0.000000128641212 * t * t) / (1.0 + 0.000842420235 * t + 0.000000708145163 * t * t)
+    let v = (0.317398726 + 0.0000422806245 * t + 0.0000000420481691 * t * t) / (1.0 - 0.0000289741816 * t + 0.000000161456053 * t * t)
+    (u, v)
+}
+
+/// The XYZ, with Y = 1, of the light that `temperature` and `tint` describe. Tint moves away from the
+/// black-body line, 3000 units to 1 in (u, v), towards green when positive.
+pub fn light_xyz(temperature: f64, tint: f64) -> [f64; 3] {
+    let (u0, v0) = planck_uv(temperature)
+    let (u1, v1) = planck_uv(temperature + 1.0)
+    let du = u1 - u0
+    let dv = v1 - v0
+    let length = (du * du + dv * dv).sqrt()
+    let offset = tint / 3000.0
+    let u = u0 + offset * dv / length
+    let v = v0 - offset * du / length
+    let d = 2.0 * u - 8.0 * v + 4.0
+    let x = 3.0 * u / d
+    let y = 2.0 * v / d
+    [x / y, 1.0, (1.0 - x - y) / y]
+}
+
+/// Re-balances an image decoded for the light (`from_t`, `from_tint`) as if the light had been
+/// (`to_t`, `to_tint`). Grey keeps its brightness.
+pub fn white_balance(from_t: f64, from_tint: f64, to_t: f64, to_tint: f64) -> [f64; 9] {
+    let from_cone = apply3(BRADFORD, light_xyz(from_t, from_tint))
+    let to_cone = apply3(BRADFORD, light_xyz(to_t, to_tint))
+    let gain: [f64; 9] = [
+        from_cone[0] / to_cone[0], 0.0, 0.0,
+        0.0, from_cone[1] / to_cone[1], 0.0,
+        0.0, 0.0, from_cone[2] / to_cone[2],
+    ]
+    let in_xyz = mul3(BRADFORD_INVERSE, mul3(gain, BRADFORD))
+    let m = mul3(WORKING_FROM_XYZ, mul3(in_xyz, XYZ_FROM_WORKING))
+    let grey = apply3(m, [1.0, 1.0, 1.0])
+    let y = apply3(XYZ_FROM_WORKING, grey)[1]
+    let out: [f64; 9] = [0.0; 9]
+    for i in 0u64..9 { out[i] = m[i] / y }
+    out
+}
+
+pub const OUTPUT_SRGB: u32 = 0
+pub const OUTPUT_DISPLAY_P3: u32 = 1
+
+pub fn output_matrix(output: u32) -> [f64; 9] {
+    if output == OUTPUT_DISPLAY_P3 { mul3(P3_FROM_XYZ, XYZ_FROM_WORKING) } else { mul3(SRGB_FROM_XYZ, XYZ_FROM_WORKING) }
+}
