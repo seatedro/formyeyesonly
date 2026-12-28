@@ -154,10 +154,42 @@ priv fn package_path(archive: zip.Archive) -> str fails { BookError } {
     fail BookError.NotAnEpub
 }
 
+priv fn number(b: [u8], at: u64, bytes: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..bytes { n = n * 256 + b[at + bytes - 1 - i].to_u64() }
+    n
+}
+
+/// Clears the flag for "enhanced deflating" in every header. Some tools set it on ordinary files, where it
+/// means nothing, and `zip` refuses it. What makes no sense is left for `zip` to judge.
+priv fn clear_hints(mut b: [u8]) {
+    let n = b.len()
+    if n < 22 { return }
+    let end = n - 22
+    while end > 0 && number(b, end, 4) != 0x0605_4b50 { end -= 1 }
+    let at = number(b, end + 16, 4)
+    while at + 46 <= n && number(b, at, 4) == 0x0201_4b50 {
+        b[at + 8] = b[at + 8] & 0xef
+        let local = number(b, at + 42, 4)
+        if local + 30 <= n && number(b, local, 4) == 0x0403_4b50 { b[local + 6] = b[local + 6] & 0xef }
+        at += 46 + number(b, at + 28, 2) + number(b, at + 30, 2) + number(b, at + 32, 2)
+    }
+}
+
+priv fn open_archive(file: [u8]) -> zip.Archive fails { BookError } {
+    match try zip.Archive.from_bytes_with(file, LIMITS) {
+        .Ok(archive) => return archive
+        .Err(e) => if e != (zip.Error.Unsupported { feature: .EnhancedDeflate }) { fail from_zip(e) }
+    }
+    let copy = file.to_vec()
+    clear_hints(mut copy.items.slice_mut(0, copy.len()))
+    try { zip.Archive.from_bytes_with(copy, LIMITS)? } catch { e => fail from_zip(e) }
+}
+
 /// Reads a whole EPUB file. `file` is only read.
 pub fn Book.open(file: [u8]) -> Book fails { BookError } {
     if file.len() < 4 || file[0] != 'P' || file[1] != 'K' { fail BookError.NotAnEpub }
-    let archive = try { zip.Archive.from_bytes_with(file, LIMITS)? } catch { e => fail from_zip(e) }
+    let archive = open_archive(file)?
     check_protection(archive)?
     let opf = package_path(archive)?
     let d = Dom.parse(fetch_text(archive, opf)?, .Xml)?
