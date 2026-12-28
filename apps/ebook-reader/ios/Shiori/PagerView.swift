@@ -315,6 +315,7 @@ final class PagerView: UIView, UIGestureRecognizerDelegate, UIEditMenuInteractio
         var top = window?.rootViewController
         while let shown = top?.presentedViewController { top = shown }
         let definition = UIReferenceLibraryViewController(term: term)
+        definition.overrideUserInterfaceStyle = model.palette.dark ? .dark : .light
         definition.sheetPresentationController?.detents = [.medium(), .large()]
         definition.sheetPresentationController?.prefersGrabberVisible = true
         top?.present(definition, animated: true)
