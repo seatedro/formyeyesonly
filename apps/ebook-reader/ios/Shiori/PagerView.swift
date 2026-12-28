@@ -77,10 +77,8 @@ final class PagerView: UIView, UIGestureRecognizerDelegate, UIEditMenuInteractio
     func setNeighbours(preceding: Page?, following: Page?) {
         self.preceding = preceding
         self.following = following
-        if animator == nil {
-            if let preceding { previousView.show(preceding.image) }
-            if let following { nextView.show(following.image) }
-        }
+        if let preceding { previousView.show(preceding.image) }
+        if let following { nextView.show(following.image) }
     }
 
     /// Puts the pages where they are at `t`: 1 is one page further, -1 one page back.
