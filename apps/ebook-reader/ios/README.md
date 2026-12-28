@@ -21,8 +21,21 @@ xcodebuild -project ios/Shiori.xcodeproj -scheme Shiori -sdk iphonesimulator -de
 - `PagerView.swift` turns pages and handles taps, selecting and its menu.
 - A book lives in `Application Support/Books/<hash>/`: `book.epub`, `cover.jpg`, `item.json` for the shelf, and `marks.json` in the engine's own format (`core/marks.blood`).
 - `Details.swift` asks Open Library about each book once, by ISBN or by title and author. It accepts only the same title by the same author. What it finds is kept in `item.json` and `cover-found.jpg` beside the book's own details, which stay as they were.
+- `Lookups.swift` keeps why each book was or wasn't matched, as `lookup.json` beside the book. The latest 60 are also in `Application Support/Diagnostics/lookups.json`.
+- `Bookshelves.swift` keeps the reader's shelves in `Application Support/shelves.json`. They hold only the hashes of books, so records of books know nothing of shelves.
 - `SeriesView.swift` gathers two or more books of a series, named by the file or by Open Library.
 - Books that Apple Books keeps as folders are packed into one file (`Packing.swift`).
+
+## When a book isn't matched
+
+Its Details say why, and offer to look again. "How It Was Looked Up" shows each question and its answer, and can share the report. The report has no titles, authors, ISBNs, hashes or text. Each book in it has a random code, which is also shown in the app.
+
+From a Mac that is paired with the iPhone, with a development-signed build:
+
+```sh
+ios/scripts/lookups.sh DEVICE   # copies only that one file
+ios/scripts/test-lookups.sh     # checks the matching against made-up answers
+```
 
 ## Known limits
 

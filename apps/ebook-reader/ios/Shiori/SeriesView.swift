@@ -165,10 +165,12 @@ struct SeriesView: View {
 struct DetailsView: View {
     let id: String
     @Environment(Library.self) private var library
+    @State private var explaining = false
 
     var body: some View {
         ScrollView {
             if let item = library.items.first(where: { $0.id == id }) {
+                let lookup = library.lookup(of: item)
                 VStack(spacing: 0) {
                     Cover(item: item).frame(width: 150)
                     Text(item.shortTitle).font(.system(.title2, design: .serif, weight: .medium)).padding(.top, 26)
@@ -184,7 +186,16 @@ struct DetailsView: View {
                         }
                         .font(.subheadline.weight(.semibold)).padding(.horizontal, 22).frame(height: 44).background(.primary.opacity(0.08), in: .capsule).buttonStyle(Pressed()).padding(.top, 14)
                     } else {
-                        Text(item.checked == nil ? "Shiori will look for more details when there’s a connection." : "No sure match was found, so these are the details in the book’s own file.").font(.footnote).foregroundStyle(.secondary).padding(.top, 32)
+                        Text(lookup?.explanation ?? (item.checked == nil ? "Shiori will look for more details when there’s a connection." : "No sure match was found.")).font(.footnote).foregroundStyle(.secondary).padding(.top, 32)
+                        let looking = library.wanted.contains(id)
+                        Button { library.lookAgain(item) } label: {
+                            Text(looking ? "Looking…" : "Look Again").contentTransition(.opacity).font(.subheadline.weight(.semibold)).padding(.horizontal, 22).frame(height: 44).background(.primary.opacity(0.08), in: .capsule)
+                        }
+                        .buttonStyle(Pressed()).disabled(looking).padding(.top, 14)
+                    }
+                    if lookup != nil {
+                        Button { explaining = true } label: { Text("How It Was Looked Up").font(.footnote.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal, 16).frame(minHeight: 44).contentShape(.rect) }
+                            .buttonStyle(Pressed()).padding(.top, 6)
                     }
                 }
                 .multilineTextAlignment(.center)
@@ -192,7 +203,65 @@ struct DetailsView: View {
                 .padding(.horizontal, 28).padding(.top, 44).padding(.bottom, 48)
             }
         }
+        .sheet(isPresented: $explaining) { if let item = library.items.first(where: { $0.id == id }), let lookup = library.lookup(of: item) { LookupView(lookup: lookup) } }
         .presentationBackground(Color("Shelf"))
         .presentationDragIndicator(.visible)
+    }
+}
+
+/// What was asked, what came back and why it was or wasn't this book.
+private struct LookupView: View {
+    let lookup: Lookup
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("How It Was Looked Up").font(.system(.title2, design: .serif, weight: .medium))
+                Text(lookup.explanation).foregroundStyle(.secondary).padding(.top, 8)
+                VStack(alignment: .leading, spacing: 22) {
+                    ForEach(Array(lookup.steps.enumerated()), id: \.offset) { _, step in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(asked(step)).font(.system(.body, design: .serif, weight: .medium))
+                            Text(answer(step)).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .padding(.top, 30)
+                HStack {
+                    Text("Code \(lookup.code)").monospaced()
+                    Spacer()
+                    Text(lookup.at, format: .dateTime.day().month().hour().minute())
+                }
+                .font(.footnote).foregroundStyle(.secondary).padding(.top, 34)
+                ShareLink(item: LookupReport.file) { Text("Share Lookup Report").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity).frame(height: 48).background(.primary.opacity(0.08), in: .capsule) }
+                    .buttonStyle(Pressed()).padding(.top, 18)
+                Text("The report covers recent lookups. It holds codes and reasons, and no titles, authors or text from your books. Nothing is sent unless you share it.").font(.footnote).foregroundStyle(.secondary).padding(.top, 12)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 28).padding(.top, 44).padding(.bottom, 48)
+        }
+        .presentationBackground(Color("Shelf"))
+        .presentationDragIndicator(.visible)
+    }
+
+    private func asked(_ step: Lookup.Step) -> String {
+        step.by == "isbn" ? "By its ISBN" : step.by == "title 1" ? "By title and author" : "By part of its title, and author"
+    }
+
+    private func answer(_ step: Lookup.Step) -> String {
+        if step.result.hasPrefix("network") { return "No answer came (\(step.result.dropFirst(8)))." }
+        if step.result.hasPrefix("http") { return "Open Library answered with error \(step.result.dropFirst(5))." }
+        if step.result != "answered" { return "The answer couldn’t be read." }
+        if step.candidates.contains(where: \.chosen) { return "Found the same title and author." }
+        guard let nearest = step.candidates.max(by: { ($0.sameTitle ? 1 : 0, $0.title) < ($1.sameTitle ? 1 : 0, $1.title) }) else { return "Nothing came back." }
+        let title = nearest.sameTitle ? "the same title" : "\(Int((nearest.title * 100).rounded()))% of the title’s words"
+        let author = switch nearest.author {
+        case .same: "the same author"
+        case .sameSurnameOnly: "an author with only the same surname"
+        case .different: "a different author"
+        case .missing: "no author to compare"
+        }
+        return "\(step.candidates.count == 1 ? "One book" : "\(step.candidates.count) books") came back. The nearest has \(title) and \(author)."
     }
 }
