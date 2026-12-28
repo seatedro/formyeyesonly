@@ -119,7 +119,19 @@ pub struct Coverage { pub path: str, pub sentences: u64, pub timed: u64 }
 pub struct Gap { pub track: u32, pub from: u32, pub to: u32 }
 
 @derive(std.Json)
-pub struct Summary { pub maker: str, pub words: u64, pub tracks: Vec<TrackInfo>, pub sections: Vec<Coverage>, pub gaps: Vec<Gap> }
+pub struct Summary {
+    pub maker: str
+    /// "good", "loose" if the recording says much the same in other words, as another translation does, or
+    /// "none" if it isn't this book.
+    pub verdict: str
+    /// The share in percent of the words heard that are the book's, leaving out stretches that aren't in it.
+    pub agreement: u32
+    pub words: u64
+    pub tracks: Vec<TrackInfo>, pub sections: Vec<Coverage>, pub gaps: Vec<Gap>
+}
+
+/// Below this agreement a recording is another edition of the book, or was heard very badly.
+priv const GOOD: u64 = 50
 
 /// How much of the book is tied to the recording, for the app to show.
 pub fn Sync.summary(s: Sync) -> Summary {
@@ -145,5 +157,12 @@ pub fn Sync.summary(s: Sync) -> Summary {
         }
         if s.tracks[t].duration > last + PAUSE { gaps.push(Gap { track: t.to_u32(), from: last, to: s.tracks[t].duration }) }
     }
-    Summary { maker: s.maker.clone(), words: s.words.len(), tracks: s.tracks.clone(), sections, gaps }
+    let in_book: u64 = 0
+    let agreed: u64 = 0
+    let heard: u64 = 0
+    for t in s.tracks { heard += t.heard.to_u64(); in_book += t.in_book.to_u64(); agreed += t.agreed.to_u64() }
+    // Narration from the book itself was never heard, and is right. A quotation or two is not a match.
+    let agreement = if heard == 0 && s.words.len() > 0 { 100 } else if in_book * 50 < heard || in_book == 0 { 0 } else { agreed * 100 / in_book }
+    let verdict = if agreement == 0 { "none" } else if agreement < GOOD { "loose" } else { "good" }
+    Summary { verdict, agreement: agreement.to_u32(), maker: s.maker.clone(), words: s.words.len(), tracks: s.tracks.clone(), sections, gaps }
 }

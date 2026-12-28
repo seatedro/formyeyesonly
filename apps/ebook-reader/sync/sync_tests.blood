@@ -204,3 +204,32 @@ test "a clip without an end lasts to the end of its file" {
     assert late.known == 1 && late.until > 80_000_000
     assert Sync.from_bytes(s.to_bytes())? == s
 }
+
+/// So many words in an order that depends on `seed`.
+priv fn jumble(count: u64, seed: u64) -> str {
+    let words = ["harbour", "lantern", "whisper", "marble", "orchard", "thunder", "velvet", "compass", "willow", "ember", "glacier", "saffron"]
+    let out = ""
+    let n = seed
+    for _ in 0..count { n = (n * 1103515245 + 12345) % 2147483648; out.push(words[n / 65536 % 12]); out.push(" ") }
+    out
+}
+
+test "another translation, another book and extra material are told apart" {
+    let text = jumble(2400, 7)
+    let other = jumble(2400, 8)
+    // Eleven words kept, then fourteen put differently.
+    let reworded = ""
+    let k: u64 = 0
+    for w in text.split(" ") { reworded.push(if k % 25 < 11 { w } else { "different" }); reworded.push(" "); k += 1 }
+    let sections = story(text)
+    let cases: Vec<(Vec<Track>, str)> = []
+    cases.push(([say("a", text, 0)], "good"))
+    cases.push(([say("a", other, 0)], "none"))
+    cases.push(([say("a", reworded, 0)], "loose"))
+    cases.push(([say("a", text, 0), say("b", other, 0), say("c", other, 0)], "good"))
+    for (tracks, verdict) in cases {
+        let m = Sync.from_bytes(align("id", sections, heard(tracks)).to_bytes())?.summary()
+        assert m.verdict == verdict
+        assert verdict != "good" || m.agreement == 100
+    }
+}

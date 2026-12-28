@@ -118,7 +118,7 @@ priv fn align(mut b: book.Book, transcript: str, path: str) needs { std.sys.Fs, 
 
 priv fn print_summary(s: sync.Sync) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let all = s.summary()
-    say("${all.words} words timed")?
+    say("${all.words} words timed, match ${all.verdict}, agreement ${all.agreement}%")?
     for c in all.sections { if c.timed > 0 { say("section ${c.path}: ${c.timed} of ${c.sentences} sentences")? } }
     for g in all.gaps { say("nothing known in ${all.tracks[g.track.to_u64()].name} from ${g.from / 1000} s to ${g.to / 1000} s")? }
 }

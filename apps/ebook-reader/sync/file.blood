@@ -6,7 +6,7 @@
 ///
 ///     "SYNC", version
 ///     book, maker                          text: length in bytes, then UTF-8
-///     tracks: count, then name, duration in milliseconds
+///     tracks: count, then name, duration in milliseconds, words heard, in the book, agreed
 ///     sections: count, then path, length, check (4 bytes),
 ///         sentences: count, then bytes from the end of the last one, length
 ///         runs: count, then track, words, time of the first word, then for each word
@@ -34,7 +34,7 @@ pub fn Sync.to_bytes(s: Sync) -> Vec<u8> {
     put_text(mut b, s.book)
     put_text(mut b, s.maker)
     put(mut b, s.tracks.len())
-    for t in s.tracks { put_text(mut b, t.name); put(mut b, t.duration.to_u64()) }
+    for t in s.tracks { put_text(mut b, t.name); put(mut b, t.duration.to_u64()); put(mut b, t.heard.to_u64()); put(mut b, t.in_book.to_u64()); put(mut b, t.agreed.to_u64()) }
     put(mut b, s.sections.len())
     let i: u64 = 0
     for n in 0..s.sections.len() {
@@ -133,7 +133,7 @@ pub fn Sync.from_bytes(file: [u8]) -> Sync fails { SyncError } {
     if end.check(file)? != std.hash.crc32(b) { fail SyncError.Malformed { reason: "it is damaged" } }
     let r = Reader { at: 5 }
     let s = Sync { book: r.text(b)?, maker: r.text(b)?, tracks: [], sections: [], words: [], order: [] }
-    for _ in 0..r.count(b, 2)? { s.tracks.push(TrackInfo { name: r.text(b)?, duration: r.number(b)?.to_u32() }) }
+    for _ in 0..r.count(b, 5)? { s.tracks.push(TrackInfo { name: r.text(b)?, duration: r.number(b)?.to_u32(), heard: r.number(b)?.to_u32(), in_book: r.number(b)?.to_u32(), agreed: r.number(b)?.to_u32() }) }
     for n in 0..r.count(b, 8)? {
         let info = SectionInfo { path: r.text(b)?, length: r.number(b)?.to_u32(), check: r.check(b)?, sentences: [] }
         let last: u64 = 0

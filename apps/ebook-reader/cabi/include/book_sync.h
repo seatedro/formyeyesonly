@@ -18,6 +18,14 @@
    that is how it was timed. Keep this JSON: it is all that took long to make, and aligning from it again
    repairs a sync when book_sync_fits says that a chapter's text has changed.
 
+   Whether it is the right recording
+   - `verdict` in the summary is "good", "loose" or "none", and `agreement` the percentage behind it.
+     "loose" is mostly another translation: the page would follow in fits and starts, so ask before using it.
+     "none" is another book or language. Right recordings reached 91 or more in tests and other translations
+     30 at most. A recogniser that gets half of the words wrong gives "loose" too.
+   - Stretches that aren't in the book at all don't lower it. Compare `in_book` with `heard` of each track to
+     see how much of a file they are.
+
    Using one
    - While playing, call book_sync_spoken with the player's time and set a timer for `until`.
      Mark start..end with book_range_boxes. Below a confidence of 50 the time was worked out from the words

@@ -66,7 +66,15 @@ pub struct Timed {
 }
 
 @derive(std.Json, std.Eq, std.Show)
-pub struct TrackInfo { pub name: str, pub duration: u32 }
+pub struct TrackInfo {
+    pub name: str
+    pub duration: u32
+    /// How many words were heard, and how many of them in stretches that are in the book at all.
+    pub heard: u32 = 0
+    pub in_book: u32 = 0
+    /// How many words of those stretches surely are the book's.
+    pub agreed: u32 = 0
+}
 
 @derive(std.Eq, std.Show)
 pub struct SectionInfo {
@@ -196,8 +204,10 @@ pub fn align(book: str, sections: Vec<Section>, t: Transcript) -> Sync {
     let places = runs_of(whole.side.words, 0, whole.side.words.len(), RUN)
     let taken = Vec.filled<bool>(whole.side.words.len(), false)
     let results: Vec<(u64, u64, Vec<Timed>)> = []
+    let infos: Vec<TrackInfo> = []
     for i in 0..t.tracks.len() {
         let (heard, from, to) = hear(t.tracks[i], english)
+        let sure = Vec.filled<bool>(heard.words.len(), false)
         // What a first pass leaves over may be read out of order, such as acknowledgements kept for the end.
         let left: Vec<(u64, u64)> = [(0, heard.words.len())]
         for pass in 0u64..3 {
@@ -211,6 +221,7 @@ pub fn align(book: str, sections: Vec<Section>, t: Transcript) -> Sync {
                 let last = part.0
                 for p in pairs {
                     if !p.keep { continue }
+                    if confidence_of(p) >= SURE { for k in 0..p.heard_count.to_u64() { sure[p.heard.to_u64() + k] = true } }
                     if p.heard.to_u64() >= last + LEFT_OVER { next.push((last, p.heard.to_u64())) }
                     last = (p.heard + p.heard_count.to_u32()).to_u64()
                 }
@@ -218,6 +229,7 @@ pub fn align(book: str, sections: Vec<Section>, t: Transcript) -> Sync {
             }
             left = next
         }
+        infos.push(judged(t.tracks[i], sure))
     }
     // If the same words were heard twice, the longer reading keeps them.
     results.sort_by { (a: (u64, u64, Vec<Timed>), b: (u64, u64, Vec<Timed>)) -> Ordering => match b.0.cmp(a.0) { .Equal => a.1.cmp(b.1), other => other } }
@@ -231,7 +243,38 @@ pub fn align(book: str, sections: Vec<Section>, t: Transcript) -> Sync {
             words.push(Timed { start: whole.side.words[at].start, end: whole.side.words[at].end, ..w })
         }
     }
-    Sync.new(book, t.recogniser, [TrackInfo { name: k.name.clone(), duration: k.duration } for k in t.tracks], sections, move words)
+    Sync.new(book, t.recogniser, move infos, sections, move words)
+}
+
+/// From this confidence on a word counts as heard.
+priv const SURE: u32 = 50
+
+priv fn confidence_of(p: Pair) -> u32 {
+    let support = p.support.to_u32()
+    if p.likeness == 100 { support } else if p.likeness > 0 { support * 85 / 100 } else { support * 60 / 100 }
+}
+
+/// A recording is judged in stretches of so many words. Where less than this share in percent is the book's,
+/// something else is read, such as credits or another book.
+priv const STRETCH: u64 = 200
+priv const ELSEWHERE: u64 = 10
+
+/// Counts how well a file agrees with the book where it reads from the book at all. That tells another
+/// translation, which agrees a little everywhere, from a recording that has more than the book in it.
+priv fn judged(t: Track, sure: Vec<bool>) -> TrackInfo {
+    let info = TrackInfo { name: t.name.clone(), duration: t.duration, heard: sure.len().to_u32() }
+    let at: u64 = 0
+    while at < sure.len() {
+        let end = if at + STRETCH * 3 / 2 >= sure.len() { sure.len() } else { at + STRETCH }
+        let agreed: u64 = 0
+        for k in at..end { if sure[k] { agreed += 1 } }
+        if agreed * 100 >= (end - at) * ELSEWHERE {
+            info.in_book += (end - at).to_u32()
+            info.agreed += agreed.to_u32()
+        }
+        at = end
+    }
+    info
 }
 
 /// Gives each kept word its time, and works out the times of single words missed between them.
@@ -262,7 +305,7 @@ priv fn times(pairs: Vec<Pair>, whole: Whole, from: Vec<u32>, to: Vec<u32>, trac
                 spread(words, whole.section, (q.at + q.count.to_u32()).to_u64(), missing, start, std.num.max(start, end), pace_ms, track, mut out)
             }
         }
-        let confidence = if p.likeness == 100 { p.support.to_u32() } else if p.likeness > 0 { p.support.to_u32() * 85 / 100 } else { p.support.to_u32() * 60 / 100 }
+        let confidence = confidence_of(p)
         let done: u64 = 0
         for k in 0..p.count.to_u64() {
             let at = p.at.to_u64() + k
