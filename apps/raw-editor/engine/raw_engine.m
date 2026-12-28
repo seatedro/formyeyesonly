@@ -150,8 +150,16 @@ REImage *re_make_image(REEngine *e, id<MTLTexture> texture, re_shot shot, BOOL c
     return image;
 }
 
+// Metal's largest texture, less a little for rounding.
+#if TARGET_OS_SIMULATOR
+static const uint32_t largest_edge = 8192 - 16;
+#else
+static const uint32_t largest_edge = 16384 - 16;
+#endif
+
 REImage *re_load_image(REEngine *e, const char *path, uint32_t edge, re_status *status) {
     re_shot shot;
+    edge = MIN(edge, largest_edge);
     CIImage *image = re_scaled_raw(path, edge, &shot, status);
     if (!image) return nil;
     CGRect area = CGRectMake(0, 0, floor(image.extent.size.width), floor(image.extent.size.height));
