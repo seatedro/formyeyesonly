@@ -113,6 +113,15 @@ test "the announcement of a chapter's end is not the heading of the next" {
     assert s.words[s.words.len() - 1].end.to_u64() <= STORY.len() + 13
 }
 
+test "a part read out of order in one file is still found" {
+    let thanks = "My warmest thanks go to the harbour master, who answered every foolish question about ropes, tides and lanterns, and to my sister, whose patience with early drafts was greater than any author deserves. The mistakes that remain are mine."
+    let sections = story("$thanks\n$STORY")
+    let s = align("id", sections, heard([say("a.m4b", "$STORY $thanks", 0)]))
+    check_order(s)
+    assert s.words.len() == words_of(sections[0].text, true).len()
+    assert text_at(sections, s, 0, 0) == "It" && s.words[0].from > 40_000
+}
+
 test "another book matches nothing" {
     let other = "Call me Ishmael. Some years ago, never mind how long precisely, having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world. It is a way I have of driving off the spleen and regulating the circulation."
     assert align("id", story(STORY), heard([say("a.mp3", other, 0)])).words.len() == 0

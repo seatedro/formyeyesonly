@@ -232,7 +232,7 @@ priv fn is_short_form(k: str) -> bool {
     }
 }
 
-/// The sentences of a text, as bytes from and to. `breaks` are the places where a paragraph starts.
+/// The sentences of a text with their punctuation, as bytes from and to. `breaks` are the places where a paragraph starts.
 pub fn sentences_of(text: str, breaks: Vec<u32>) -> Vec<(u32, u32)> {
     let b: [u8] = text
     let raws = cut(text)
@@ -263,12 +263,31 @@ pub fn sentences_of(text: str, breaks: Vec<u32>) -> Vec<(u32, u32)> {
                 if small || !spaced || ((is_short_form(before) || initial) && b[last.to_u64()] == '.') { ended = false }
             }
             if new_block || ended || wide_stop {
-                out.push((f, last))
-                from = .Some(r.start)
+                let end = close_of(b, last, r.start)
+                out.push((f, end))
+                from = .Some(open_of(b, end, r.start))
             }
-        } else { from = .Some(r.start) }
+        } else { from = .Some(open_of(b, 0, r.start)) }
         last = r.end
     }
-    if from is .Some(f) { out.push((f, last)) }
+    if from is .Some(f) { out.push((f, close_of(b, last, b.len().to_u32()))) }
     out
+}
+
+/// Where the punctuation after a sentence ends: at a space, or at an opening mark in scripts without spaces.
+priv fn close_of(b: [u8], from: u32, limit: u32) -> u32 {
+    let k = from
+    while k < limit && !std.bytes.is_space(b[k.to_u64()]) {
+        // The corner bracket that opens speech in Japanese.
+        if k + 2 < limit && b[k.to_u64()] == 0xe3 && b[k.to_u64() + 1] == 0x80 && (b[k.to_u64() + 2] == 0x8c || b[k.to_u64() + 2] == 0x8e) { break }
+        k += 1
+    }
+    k
+}
+
+/// Where the punctuation before a sentence begins.
+priv fn open_of(b: [u8], limit: u32, from: u32) -> u32 {
+    let k = from
+    while k > limit && !std.bytes.is_space(b[k.to_u64() - 1]) { k -= 1 }
+    k
 }

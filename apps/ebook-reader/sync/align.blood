@@ -237,10 +237,10 @@ priv fn pair_through(heard: Side, a0: u64, a1: u64, book: Side, b0: u64, b1: u64
     pair_between(heard, a, a1, book, b, b1, mut out)
 }
 
-/// Finds the part of the book that a file holds and pairs its words. Empty if it is about something else.
-priv fn place(heard: Side, book: Side, places: Map<u64, u32>) -> Vec<Pair> {
+/// Finds the part of the book that `heard[a0..a1]` holds and pairs its words. Empty if it is about something else.
+priv fn place(heard: Side, a0: u64, a1: u64, book: Side, places: Map<u64, u32>) -> Vec<Pair> {
     let out: Vec<Pair> = []
-    let all = meetings(heard, 0, heard.words.len(), places, RUN)
+    let all = meetings(heard, a0, a1, places, RUN)
     // A phrase can turn up by chance far from the rest, so lone meetings don't count.
     let found: Vec<Meeting> = []
     let i: u64 = 0
@@ -253,12 +253,11 @@ priv fn place(heard: Side, book: Side, places: Map<u64, u32>) -> Vec<Pair> {
     if found.len() == 0 { return out }
     let first = found[0]
     let last = found[found.len() - 1]
-    let n = heard.words.len()
-    let before = first.heard.to_u64() * 2 + 40
-    let after = (n - last.heard.to_u64()) * 2 + 40
+    let before = (first.heard.to_u64() - a0) * 2 + 40
+    let after = (a1 - last.heard.to_u64()) * 2 + 40
     let b0 = if first.at.to_u64() > before { first.at.to_u64() - before } else { 0 }
     let b1 = std.num.min(last.at.to_u64() + after, book.words.len())
-    pair_through(heard, 0, n, book, b0, b1, found, RUN, mut out)
+    pair_through(heard, a0, a1, book, b0, b1, found, RUN, mut out)
     out
 }
 

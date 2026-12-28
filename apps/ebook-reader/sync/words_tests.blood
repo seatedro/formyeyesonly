@@ -30,7 +30,7 @@ test "words know their place in the text" {
 test "sentences end at full stops but not after Mr. or initials" {
     let text = "Chapter I\nMr. J. Smith came. “Why?” he asked. “Go!” She left"
     let found = [text[s.0.to_u64()..s.1.to_u64()].clone() for s in sentences_of(text, [0, 10])]
-    assert found == ["Chapter I", "Mr. J. Smith came", "Why?” he asked", "Go", "She left"]
+    assert found == ["Chapter I", "Mr. J. Smith came.", "“Why?” he asked.", "“Go!”", "She left"]
 }
 
 test "any text can be cut" (seed: u64, mut t: std.Tape) {

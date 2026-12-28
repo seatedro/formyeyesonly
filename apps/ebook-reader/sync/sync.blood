@@ -120,10 +120,11 @@ priv fn whole_of(sections: Vec<Section>, english: bool) -> Whole {
         let found = words_of(sections[i].text, english)
         let sentences = sentences_of(sections[i].text, sections[i].breaks)
         let k: u64 = 0
-        for w in found {
+        for n in 0..found.len() {
+            let w = found[n]
             while k < sentences.len() && sentences[k].1 <= w.start { k += 1 }
-            opens.push(k < sentences.len() && w.start == sentences[k].0)
-            closes.push(k < sentences.len() && w.end == sentences[k].1)
+            opens.push(k < sentences.len() && (n == 0 || found[n - 1].end <= sentences[k].0))
+            closes.push(k < sentences.len() && (n + 1 == found.len() || found[n + 1].start >= sentences[k].1))
             section.push(i.to_u32())
         }
         words.append_move(move found)
@@ -185,6 +186,9 @@ priv fn pace(pairs: Vec<Pair>, book: Side, from: Vec<u32>) -> u64 {
     if letters < 50 { 65 } else { std.num.clamp(time / letters, 25, 200) }
 }
 
+/// How many words nothing was found for are worth a second look.
+priv const LEFT_OVER: u64 = 25
+
 /// Aligns what was heard with the book. Words it isn't sure of are left out.
 pub fn align(book: str, sections: Vec<Section>, t: Transcript) -> Sync {
     let english = t.language == "en" || t.language.starts_with("en-") || t.language.starts_with("en_")
@@ -194,12 +198,28 @@ pub fn align(book: str, sections: Vec<Section>, t: Transcript) -> Sync {
     let results: Vec<(u64, u64, Vec<Timed>)> = []
     for i in 0..t.tracks.len() {
         let (heard, from, to) = hear(t.tracks[i], english)
-        let pairs = place(heard, whole.side, places)
-        judge(mut pairs, whole.opens, whole.closes)
-        let timed = times(pairs, whole, from, to, i.to_u32())
-        results.push((timed.len(), i, timed))
+        // What a first pass leaves over may be read out of order, such as acknowledgements kept for the end.
+        let left: Vec<(u64, u64)> = [(0, heard.words.len())]
+        for pass in 0u64..3 {
+            let next: Vec<(u64, u64)> = []
+            for part in left {
+                let pairs = place(heard, part.0, part.1, whole.side, places)
+                judge(mut pairs, whole.opens, whole.closes)
+                let timed = times(pairs, whole, from, to, i.to_u32())
+                if timed.len() == 0 { continue }
+                results.push((timed.len(), i * 4 + pass, timed))
+                let last = part.0
+                for p in pairs {
+                    if !p.keep { continue }
+                    if p.heard.to_u64() >= last + LEFT_OVER { next.push((last, p.heard.to_u64())) }
+                    last = (p.heard + p.heard_count.to_u32()).to_u64()
+                }
+                if part.1 >= last + LEFT_OVER { next.push((last, part.1)) }
+            }
+            left = next
+        }
     }
-    // If two files hold the same words, the one with more of the book keeps them.
+    // If the same words were heard twice, the longer reading keeps them.
     results.sort_by { (a: (u64, u64, Vec<Timed>), b: (u64, u64, Vec<Timed>)) -> Ordering => match b.0.cmp(a.0) { .Equal => a.1.cmp(b.1), other => other } }
     let words: Vec<Timed> = []
     for r in results {
