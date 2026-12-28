@@ -161,6 +161,19 @@ int main(int argc, char **argv) {
         book_reader_search(r, NULL, 0);
         CHECK(state(r).results == 0);
 
+        // Asking for the state while the book is searched and counted loses no section.
+        for (int i = 0; i < 20; i++) {
+            BookReader *other;
+            CHECK(book_reader_open(l, fonts, raw, sizeof raw, changed, NULL, &other) == BOOK_OK);
+            lay_out(other, @",\"flow\":\"scroll\"");
+            book_reader_search(other, BYTES(@"the"));
+            BookState now;
+            do { now = state(other); CHECK(now.progress >= 0, "run %d", i); } while (now.searching || !now.book_pages);
+            while (book_reader_scroll(other, -5000)) ;
+            CHECK(state(other).section == 0, "run %d", i);
+            book_reader_close(other);
+        }
+
         // The table of contents agrees with where it leads.
         NSArray *contents = json(^(uint8_t *o, size_t k, uint64_t *need) { return book_reader_contents(r, o, k, need); });
         CHECK(contents.count > 10);
