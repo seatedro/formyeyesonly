@@ -43,6 +43,9 @@ static uint32_t bytes_in(NSString *text, NSRange range) { return (uint32_t)[[tex
     BookFile *_file;
     NSDictionary *_info;
     NSUInteger _count;
+    /* How far into the book each section starts, and then where the last one ends. Read from the core once,
+       because a section that the background opens while the core is asked gets BOOK_BUSY and stays closed. */
+    NSData *_starts;
     void (*_changed)(void *);
     void *_context;
     // Shared with the background, under @synchronized (self).
@@ -322,7 +325,9 @@ static uint32_t bytes_in(NSString *text, NSRange range) { return (uint32_t)[[tex
 
 - (double)progress:(uint64_t)section at:(uint32_t)offset {
     Section *s = [self section:section];
-    return book_progress(book_file_handle(_file), section, s->_utf8.length ? (double)offset / s->_utf8.length : 0);
+    const double *starts = _starts.bytes;
+    double part = s && s->_utf8.length ? MIN((double)offset / s->_utf8.length, 1) : 0;
+    return starts[section] + (starts[section + 1] - starts[section]) * part;
 }
 
 - (double)progress {
@@ -682,6 +687,11 @@ int32_t book_reader_open(BookLibrary *library, BookFonts *fonts, const uint8_t *
         uint64_t book = book_file_handle(r->_file);
         r->_info = [NSJSONSerialization JSONObjectWithData:book_fetch(1, ^(void *out, size_t n, uint64_t *need) { return book_info(book, out, n, need); }) options:0 error:NULL];
         r->_count = [r->_info[@"sections"] count];
+        NSMutableData *starts = [NSMutableData dataWithLength:(r->_count + 1) * sizeof(double)];
+        double *from = starts.mutableBytes;
+        for (NSUInteger i = 0; i < r->_count; i++) from[i] = book_progress(book, i, 0);
+        if (r->_count) from[r->_count] = book_progress(book, r->_count - 1, 1);
+        r->_starts = starts;
         r->_sections = [NSMutableArray new];
         for (NSUInteger i = 0; i < r->_count; i++) [r->_sections addObject:NSNull.null];
         r->_back = [NSMutableArray new];
@@ -779,9 +789,10 @@ int32_t book_reader_go_progress(BookReader *reader, double progress) {
     @autoreleasepool {
         Reader *r = R(reader);
         if (!r->_job) return 0;
-        uint64_t book = book_file_handle(r->_file), found = 0;
-        for (uint64_t i = 0; i < r->_count; i++) if ([r linear:i] && book_progress(book, i, 0) <= progress) found = i;
-        double from = book_progress(book, found, 0), to = book_progress(book, found, 1);
+        const double *starts = r->_starts.bytes;
+        uint64_t found = 0;
+        for (uint64_t i = 0; i < r->_count; i++) if ([r linear:i] && starts[i] <= progress) found = i;
+        double from = starts[found], to = starts[found + 1];
         Section *s = [r section:found];
         double part = to > from ? MIN(MAX((progress - from) / (to - from), 0), 1) : 0;
         return s && [r go:found at:(uint32_t)(part * s->_utf8.length)];
