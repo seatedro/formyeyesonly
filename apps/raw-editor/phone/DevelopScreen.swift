@@ -298,12 +298,12 @@ struct PresetControls: View {
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
-                Button { naming = true } label: { Label("Save look", systemImage: "plus").padding(.horizontal, 14).frame(height: 40).background(Ink.raised, in: .capsule) }
+                Button { naming = true } label: { Label("Save preset", systemImage: "plus").padding(.horizontal, 14).frame(height: 40).background(Ink.raised, in: .capsule) }
                 ForEach(Array(library.presets.enumerated()), id: \.element) { i, name in
                     Button { library.act(.ApplyPreset, i) } label: { Text(name).padding(.horizontal, 14).frame(height: 40).background(Ink.raised, in: .capsule) }
                         .contextMenu { Button("Delete", systemImage: "trash", role: .destructive) { library.deletePreset(i) } }
                 }
-                if library.presets.isEmpty { Text("Save a photo's look to use it on others.").font(.footnote).foregroundStyle(Ink.muted) }
+                if library.presets.isEmpty { Text("Save a photo's edits as a preset to use them on others.").font(.footnote).foregroundStyle(Ink.muted) }
             }
             .buttonStyle(.plain).font(.subheadline).padding(.horizontal, 16)
         }
@@ -325,11 +325,11 @@ struct PresetSheet: View {
                 TextField("Name", text: $name).focused($typing)
                 Section("Keep from this photo") {
                     ForEach(Groups.names, id: \.1) { title, bit in
-                        Toggle(title, isOn: Binding(get: { groups & bit != 0 }, set: { groups = $0 ? groups | bit : groups & ~bit })).tint(.gray)
+                        Toggle(title, isOn: Binding(get: { groups & bit != 0 }, set: { groups = $0 ? groups | bit : groups & ~bit })).tint(.green)
                     }
                 }
             }
-            .navigationTitle("Save look").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Save preset").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

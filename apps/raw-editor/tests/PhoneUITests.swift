@@ -28,7 +28,8 @@ import XCTest
             if local.waitForExistence(timeout: 5) { local.tap() }
         }
         XCTAssert(shoot.waitForExistence(timeout: 8), app.debugDescription)
-        shoot.tap()
+        // Files opens at the folder used last, which may be Shoot itself.
+        if !tile("canon-eos-r6").waitForExistence(timeout: 2) { shoot.tap() }
         app.buttons["Open"].firstMatch.tap()
 
         XCTAssert(tile("canon-eos-r6.cr3").waitForExistence(timeout: 15))
@@ -69,10 +70,10 @@ import XCTest
         app.buttons["4 stars"].tap()
         keep("7-rate")
         app.buttons["Presets"].tap()
-        app.buttons["Save look"].tap()
+        app.buttons["Save preset"].tap()
         XCTAssert(app.textFields["Name"].waitForExistence(timeout: 3))
         app.textFields["Name"].typeText("Clay")
-        keep("8-save-look")
+        keep("8-save-preset")
         app.buttons["Save"].tap()
         XCTAssert(app.buttons["Clay"].waitForExistence(timeout: 3))
 
