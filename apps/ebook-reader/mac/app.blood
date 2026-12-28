@@ -76,6 +76,11 @@ pub fn page_size(app: Desk) -> (f32, f32) {
 
 priv fn Desk.send(mut app: Desk, action: str, id: str, value: str, x: f32, y: f32) {
     let (w, h) = page_size(app)
+    // Only the last of a run of these matters, and they can come faster than pages are drawn.
+    if action == "drag" || action == "settings" || action == "seek" || action == "search" || action == "refresh" {
+        let last = app.jobs.len()
+        if last > 0 && app.jobs[last - 1].action == action { app.jobs.truncate(last - 1) }
+    }
     app.jobs.push(Request {
         action: action.clone(), id: id.clone(), value: value.clone(), panel: app.panel.clone()
         shelf: app.shelf.clone(), series: app.series.clone(), detail: app.detail.clone()
@@ -201,10 +206,12 @@ pub fn shortcut(app: Desk, key: ui.KeyIn, mods: ui.Mods, target: quark.app.KeyTa
         }
     }
     if !app.data.reading || target is .Field || mods.cmd { return .None }
+    // A slider reached with Tab moves with these keys itself.
+    if target is .Control { return .None }
     match key {
         .Left | .PageUp | .Up => .Some(.Do("previous", ""))
         .Right | .PageDown | .Down => .Some(.Do("next", ""))
-        .Space => if target is .Control { .None } else { .Some(.Do(if mods.shift { "previous" } else { "next" }, "")) }
+        .Space => .Some(.Do(if mods.shift { "previous" } else { "next" }, ""))
         _ => .None
     }
 }

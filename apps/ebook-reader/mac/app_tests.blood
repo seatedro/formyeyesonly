@@ -85,3 +85,15 @@ test "the JSON bridge accepts Swift snapshots and round trips reader settings" {
     let settings = book.Settings.from_json(request.settings)?
     assert settings.columns == 2 && settings.current_theme().background == "#f9f5ed"
 }
+
+test "a fast drag asks for one page, and a slider reached with Tab keeps its arrow keys" {
+    let h = window(1180.0, 800.0)
+    h.act(.Received(shiori.Snapshot { reading: true, title: "Whale", page: "1 of 48", progress: 0.5 }))
+    let .Some(r) = h.bounds("page") else { assert false; return }
+    h.input(.Down { x: r.x + 100.0, y: r.y + 100.0 })
+    for i in 1u64..=9 { h.input(.Move { x: r.x + 100.0 + i.to_f32() * 10.0, y: r.y + 100.0 }) }
+    let jobs = h.adapter.app.jobs
+    assert jobs.len() == 2 && jobs[0].action == "down" && jobs[1].action == "drag" && jobs[1].x == 190.0
+    assert shiori.shortcut(h.adapter.app, .Right, ui.Mods {}, .Control) is .None
+    assert shiori.shortcut(h.adapter.app, .Right, ui.Mods {}, .Window) is .Some(_)
+}

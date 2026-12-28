@@ -85,7 +85,7 @@ priv fn shelves(app: Desk, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
             .child(button("Look Again", "again", app.detail, false, t)).child(quiet("ON SHELVES", 180.0, t))
     } else {
         box = box.child(row().justify_between().w(188.0).child(serif("Shiori", 28.0, 130.0))
-                .child(icon("plus", "Add EPUB books", "pick", "", t).bg(t.colors.surface)))
+                .child(icon("plus", "Add EPUB books", "pick", "", t).bg(t.colors.text.with_opacity(0.07))))
             .child(row().w(188.0).h(34.0).px(10.0).rounded(8.0).bg(t.colors.text.with_opacity(if app.shelf == "" { 0.09 } else { 0.0 }))
                 .hover { s => s.bg(t.colors.text.with_opacity(0.07)) }.selected(app.shelf == "").id("shelf:").semantic_role(.Button)
                 .accessibility_label("All Books").on_click(.Do("shelf", "")).child(quark.ui.text("All Books")))
