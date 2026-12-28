@@ -27,11 +27,11 @@ struct Card: Encodable {
     init(_ item: LibraryItem, numbered: Bool = false) {
         id = item.id
         title = numbered ? item.numberedTitle : item.shortTitle
-        subtitle = item.byline
+        subtitle = item.byline.isEmpty ? "Unknown author" : item.byline
         progress = item.progress
         covers = [item.id]
         if item.finished { status = "Finished" }
-        else if item.opened != nil { status = "\(Int(item.progress * 100))%" }
+        else if item.opened != nil { status = item.progress < 0.005 ? "Just started" : "\(Int((item.progress * 100).rounded()))% read" }
     }
 
     init(_ group: Series) {
