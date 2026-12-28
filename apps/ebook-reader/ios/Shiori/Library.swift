@@ -13,6 +13,14 @@ struct LibraryItem: Codable, Identifiable, Hashable {
     var progress = 0.0
     var hasCover = false
 
+    /// Without a subtitle, which many files put into the title.
+    var shortTitle: String {
+        for mark in [" / ", "; ", ": ", " (", " — "] {
+            if let cut = title.range(of: mark), title.distance(from: title.startIndex, to: cut.lowerBound) >= 4 { return String(title[..<cut.lowerBound]) }
+        }
+        return title
+    }
+
     var folder: URL { Library.root.appending(path: id) }
     var file: URL { folder.appending(path: "book.epub") }
     var cover: URL { folder.appending(path: "cover.jpg") }
@@ -20,8 +28,26 @@ struct LibraryItem: Codable, Identifiable, Hashable {
     fileprivate var record: URL { folder.appending(path: "item.json") }
 }
 
+/// Why a file couldn't be copied, in words that say what to do.
+private struct ImportError: LocalizedError {
+    var errorDescription: String?
+
+    init(_ error: Error, source: URL) {
+        if let error = error as? EngineError { errorDescription = error.localizedDescription; return }
+        let e = error as NSError
+        let state = try? source.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey])
+        if state?.isUbiquitousItem == true, state?.ubiquitousItemDownloadingStatus == .notDownloaded || e.domain == NSURLErrorDomain {
+            errorDescription = "It’s in iCloud and isn’t on this iPhone yet. Connect to the internet, download it in Files, and add it again."
+        } else {
+            errorDescription = "\(error.localizedDescription) (\(e.domain) \(e.code))"
+        }
+    }
+}
+
 @MainActor @Observable
 final class Library {
+    /// EPUBs as files, and as the folders that Apple Books keeps.
+    nonisolated static let types: [UTType] = [.epub] + ["org.idpf.epub-folder", "com.apple.ibooks.epub"].compactMap { UTType($0) }
     nonisolated static let root = URL.applicationSupportDirectory.appending(path: "Books")
 
     private(set) var items: [LibraryItem] = []
@@ -82,9 +108,13 @@ final class Library {
         defer { try? files.removeItem(at: copy) }
         var failed: NSError?, thrown: Error?
         NSFileCoordinator().coordinate(readingItemAt: source, options: .withoutChanges, error: &failed) { url in
-            do { try files.copyItem(at: url, to: copy) } catch { thrown = error }
+            do {
+                var folder: ObjCBool = false
+                files.fileExists(atPath: url.path, isDirectory: &folder)
+                if folder.boolValue { try pack(url, to: copy) } else { try files.copyItem(at: url, to: copy) }
+            } catch { thrown = error }
         }
-        if let error = failed ?? thrown { throw error }
+        if let error = failed ?? thrown { throw ImportError(error, source: source) }
         let book = try Book(url: copy)
         let info = book.info
         let title = info.metadata.title.trimmingCharacters(in: .whitespacesAndNewlines)

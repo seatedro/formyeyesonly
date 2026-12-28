@@ -10,7 +10,7 @@ struct SettingsPanel: View {
     var body: some View {
         @Bindable var store = store
         VStack(spacing: 12) {
-            HStack(spacing: 10) { ForEach(builtInThemes, id: \.self, content: swatch) }
+            HStack(spacing: 8) { ForEach(builtInThemes, id: \.self, content: swatch) }
             ScrollViewReader { scroll in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) { ForEach(ReaderFont.all, content: font) }.padding(.horizontal, 16)
@@ -46,7 +46,9 @@ struct SettingsPanel: View {
 
     /// A small page in the theme's own colours.
     private func swatch(_ name: String) -> some View {
-        let p = Palette(Data("{\"version\":1,\"theme\":\"\(name)\"}".utf8)), chosen = store.reader.theme == name
+        var s = ReaderSettings()
+        s.theme = name
+        let p = Palette(s.json), chosen = store.reader.theme == name
         return Button { store.reader.theme = name } label: {
             VStack(spacing: 7) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -55,7 +57,7 @@ struct SettingsPanel: View {
                         Capsule().frame(height: 2).opacity(0.35).scaleEffect(x: w, anchor: .leading)
                     }
                 }
-                .padding(.horizontal, 12).padding(.vertical, 10)
+                .padding(.horizontal, 11).padding(.vertical, 10)
                 .foregroundStyle(Color(argb: p.text))
                 .background(Color(argb: p.background), in: .rect(cornerRadius: 12))
                 .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(ink.opacity(chosen ? 0.9 : 0.14), lineWidth: chosen ? 2 : 0.5) }

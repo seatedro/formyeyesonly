@@ -76,10 +76,14 @@ final class ReaderModel {
 
     let item: LibraryItem
     let book: Book
-    private(set) var page: Page?
+    private(set) var page: Page? { didSet { measureChapter() } }
+    private(set) var minutesLeft = 0
+    private(set) var opensChapter = false
     private(set) var palette: Palette
     private(set) var marks: Marks
     var footnote: Footnote?
+    /// The highlight whose note is being written.
+    var noting: Highlight?
     /// Where the reader was before following a link.
     var returnPlace: Place?
 
@@ -119,6 +123,15 @@ final class ReaderModel {
         }
         let byPage = markRanges()
         typesetter.queue.async { [typesetter] in typesetter.marks = byPage }
+    }
+
+    /// How long the rest of the chapter takes at an ordinary pace.
+    private func measureChapter() {
+        guard let page else { return }
+        let starts = book.info.contents.filter { $0.section == page.section }.map { $0.fragment.isEmpty ? 0 : page.chapter.offset(ofID: $0.fragment) ?? 0 }
+        opensChapter = page.index == 0 || starts.contains { page.range.contains($0) }
+        let end = starts.filter { $0 >= page.range.upperBound }.min() ?? page.chapter.length
+        minutesLeft = Int((Double(end - page.range.lowerBound) / 1350).rounded(.up))
     }
 
     // Showing pages
@@ -226,6 +239,11 @@ final class ReaderModel {
         return book.info.contents.last { $0.section >= 0 && $0.section <= section }?.title ?? item.title
     }
 
+    /// Highlights in the order of the book.
+    var notes: [Highlight] { marks.highlights.filter { !$0.deleted }.sorted { ($0.anchor.section, $0.anchor.start) < ($1.anchor.section, $1.anchor.start) } }
+
+    func chapterTitle(of highlight: Highlight) -> String { book.info.contents.last { $0.section >= 0 && $0.section <= highlight.anchor.section }?.title ?? "" }
+
     // Links
 
     func follow(_ link: Chapter.Link) {
@@ -253,12 +271,13 @@ final class ReaderModel {
     }
 
     @discardableResult
-    func addHighlight(_ range: Range<Int>) -> String? {
+    func addHighlight(_ range: Range<Int>) -> Highlight? {
         guard let page, let anchor = page.chapter.anchor(range) else { return nil }
-        let now = milliseconds(), id = UUID().uuidString
-        marks.highlights.append(Highlight(id: id, anchor: anchor, color: UserDefaults.standard.integer(forKey: "highlightColor"), created: now, updated: now))
+        let now = milliseconds()
+        let new = Highlight(id: UUID().uuidString, anchor: anchor, color: UserDefaults.standard.integer(forKey: "highlightColor"), created: now, updated: now)
+        marks.highlights.append(new)
         marksChanged()
-        return id
+        return new
     }
 
     func changeHighlight(_ id: String, _ change: (inout Highlight) -> Void) {

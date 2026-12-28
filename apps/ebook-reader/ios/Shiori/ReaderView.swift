@@ -39,6 +39,7 @@ struct ReaderView: View {
         .onChange(of: phase) { if phase != .active { leave() } }
         .onDisappear(perform: leave)
         .sheet(isPresented: $contents) { if let model { ContentsView(model: model) { controls = false } } }
+        .sheet(item: Binding { model?.noting } set: { model?.noting = $0 }) { highlight in if let model { NoteEditor(model: model, highlight: highlight) } }
         .sheet(item: Binding { model?.footnote } set: { model?.footnote = $0 }) { note in
             ScrollView { Text(note.text).font(.custom("Iowan Old Style", size: 18, relativeTo: .body)).lineSpacing(5).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(28).padding(.top, 8) }
                 .foregroundStyle(ink)
@@ -70,52 +71,74 @@ struct ReaderView: View {
         }
     }
 
-    // In the page's margins, so nothing covers the text
+    // The controls float in the page's margins, above and below the text
 
     private func bars(_ model: ReaderModel) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: 2) {
-                BarButton(name: "Library", symbol: "chevron.left") { dismiss() }
+            HStack(spacing: 0) {
+                BarButton(name: "Library", symbol: "chevron.left") { dismiss() }.floating(in: .circle)
                 Spacer(minLength: 8)
-                Text(item.title).font(.system(.footnote, design: .serif, weight: .medium)).lineLimit(1).opacity(0.7)
-                Spacer(minLength: 8)
-                BarButton(name: "Contents", symbol: "list.bullet") { contents = true }
-                BarButton(name: "Text and theme", symbol: "textformat.size") {
-                    withAnimation(.spring(duration: 0.38, bounce: 0.12)) { adjusting = true; controls = false }
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 44)
-            .background(paper.ignoresSafeArea())
-            Spacer()
-            VStack(spacing: 6) {
                 if let place = model.returnPlace {
-                    Button { model.go(to: place) } label: { Label("Go back", systemImage: "arrow.uturn.backward").font(.footnote.weight(.medium)).padding(.horizontal, 16).frame(height: 36).background(ink.opacity(0.08), in: .capsule) }.buttonStyle(Pressed())
+                    Button { model.go(to: place) } label: { Label("Go back", systemImage: "arrow.uturn.backward").font(.footnote.weight(.semibold)).padding(.horizontal, 16).frame(height: 44).contentShape(.rect) }
+                        .buttonStyle(Pressed()).floating(in: .capsule)
+                    Spacer(minLength: 8)
                 }
-                Text(scrubbing.map(model.title(at:)) ?? model.chapterTitle).font(.system(.footnote, design: .serif)).lineLimit(1)
-                Scrubber(value: scrubbing ?? model.progress, onChange: { scrubbing = $0 }, onEnd: { model.go(toProgress: $0); scrubbing = nil })
-                Text(scrubbing ?? model.progress, format: .percent.precision(.fractionLength(0))).font(.caption).monospacedDigit().opacity(0.6)
+                HStack(spacing: 0) {
+                    BarButton(name: "Contents", symbol: "list.bullet") { contents = true }
+                    BarButton(name: "Text and theme", symbol: "textformat.size") {
+                        withAnimation(.spring(duration: 0.38, bounce: 0.12)) { adjusting = true; controls = false }
+                    }
+                }
+                .padding(.horizontal, 4)
+                .floating(in: .capsule)
             }
-            .padding(.horizontal, 28)
-            .padding(.top, 14)
-            .padding(.bottom, 4)
-            .frame(maxWidth: .infinity)
-            .background(paper.shadow(.drop(color: .black.opacity(0.06), radius: 12, y: -2)), ignoresSafeAreaEdges: .all)
+            .padding(.horizontal, 16)
+            Spacer()
+            if let scrubbing {
+                VStack(spacing: 3) {
+                    Text(model.title(at: scrubbing)).font(.system(.subheadline, design: .serif, weight: .medium)).lineLimit(2).multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 20).padding(.vertical, 12).floating(in: .rect(cornerRadius: 20)).padding(.bottom, 10).padding(.horizontal, 40)
+                .transition(.opacity)
+            }
+            HStack(spacing: 14) {
+                Scrubber(value: scrubbing ?? model.progress, onChange: { v in withAnimation(.smooth(duration: 0.15)) { scrubbing = v } }, onEnd: { model.go(toProgress: $0); scrubbing = nil })
+                Text(scrubbing ?? model.progress, format: .percent.precision(.fractionLength(0))).font(.footnote.weight(.medium)).monospacedDigit().frame(minWidth: 36, alignment: .trailing)
+            }
+            .padding(.leading, 22).padding(.trailing, 18)
+            .frame(height: 46)
+            .floating(in: .capsule)
+            .padding(.horizontal, 16)
         }
         .opacity(controls ? 1 : 0)
         .allowsHitTesting(controls)
         .accessibilityHidden(!controls)
     }
 
+    /// The running title above the text and the reader's progress below it, on the text's own margins.
     private func footer(_ model: ReaderModel) -> some View {
-        Group {
-            if let page = model.page, !controls, !adjusting { Text("\(page.index + 1) of \(page.count)") }
+        VStack(spacing: 0) {
+            Text(model.chapterTitle).italic().lineLimit(1).frame(maxWidth: 260).padding(.top, 8).opacity(model.opensChapter ? 0 : 1)
+            Spacer()
+            HStack {
+                Text(model.minutesLeft <= 1 ? "Last minute of this chapter" : "\(model.minutesLeft) min left in chapter")
+                Spacer()
+                Text(model.progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+            }
+            .padding(.bottom, 10)
         }
-        .font(.system(size: 11)).monospacedDigit().foregroundStyle(Color(argb: model.palette.secondary))
-        .frame(maxHeight: .infinity, alignment: .bottom)
-        .padding(.bottom, 6)
+        .font(.system(size: 12.5, design: .serif)).foregroundStyle(Color(argb: model.palette.secondary))
+        .padding(.horizontal, settings.reader.marginLeft)
+        .opacity(controls || adjusting || model.page == nil ? 0 : 1)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+private extension View {
+    /// Soft glass above the page.
+    @ViewBuilder func floating(in shape: some Shape) -> some View {
+        if #available(iOS 26, *) { glassEffect(.regular, in: shape) } else { background(.regularMaterial, in: shape).shadow(color: .black.opacity(0.1), radius: 14, y: 4) }
     }
 }
 
@@ -160,9 +183,10 @@ private struct ContentsView: View {
     let model: ReaderModel
     var onOpen: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var showsNotes = false
 
     var body: some View {
-        let entries = Array(model.book.info.contents.enumerated()), current = model.currentEntry
+        let entries = Array(model.book.info.contents.enumerated()), current = model.currentEntry, notes = model.notes
         let ink = Color(argb: model.palette.text)
         ScrollViewReader { scroll in
             ScrollView {
@@ -172,7 +196,16 @@ private struct ContentsView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 28).padding(.top, 36).padding(.bottom, 20)
-                LazyVStack(alignment: .leading, spacing: 0) {
+                if !notes.isEmpty {
+                    HStack(spacing: 24) {
+                        tab("Contents", on: !showsNotes) { showsNotes = false }
+                        tab("Highlights", on: showsNotes) { showsNotes = true }
+                    }
+                    .padding(.horizontal, 28).padding(.bottom, 12)
+                }
+                if showsNotes, !notes.isEmpty {
+                    NotesList(model: model, notes: notes) { onOpen(); dismiss() }
+                } else { LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(entries, id: \.offset) { i, entry in
                         Button { model.open(entry); onOpen(); dismiss() } label: {
                             HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -189,14 +222,91 @@ private struct ContentsView: View {
                         .id(i)
                     }
                 }
-                .padding(.bottom, 32)
+                .padding(.bottom, 32) }
             }
             .onAppear { if let current, current > 6 { scroll.scrollTo(current, anchor: .center) } }
         }
-        .overlay { if entries.isEmpty { Text("This book has no table of contents.").font(.subheadline).opacity(0.6) } }
+        .overlay { if entries.isEmpty, !showsNotes { Text("This book has no table of contents.").font(.subheadline).opacity(0.6) } }
         .foregroundStyle(ink)
         .presentationDragIndicator(.visible)
         .presentationBackground(Color(argb: model.palette.background))
         .environment(\.colorScheme, model.palette.dark ? .dark : .light)
+    }
+}
+
+extension ContentsView {
+    fileprivate func tab(_ name: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Text(name).font(.subheadline.weight(.semibold)).opacity(on ? 1 : 0.45).frame(minHeight: 44).contentShape(.rect) }
+            .buttonStyle(Pressed()).accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+private struct NotesList: View {
+    let model: ReaderModel
+    var notes: [Highlight]
+    var onOpen: () -> Void
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: 28) {
+            ForEach(notes) { h in
+                Button {
+                    model.go(to: .init(section: h.anchor.section, offset: h.anchor.start), from: model.place)
+                    onOpen()
+                } label: {
+                    HStack(alignment: .top, spacing: 14) {
+                        Capsule().fill(color(h)).frame(width: 4)
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(h.anchor.text).font(.system(.body, design: .serif)).lineLimit(6)
+                            if !h.note.isEmpty { Text(h.note).font(.subheadline).opacity(0.85) }
+                            Text(model.chapterTitle(of: h)).font(.caption).opacity(0.55).lineLimit(1)
+                        }
+                        .multilineTextAlignment(.leading)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(Pressed())
+                .accessibilityElement(children: .combine)
+                .contextMenu {
+                    Button("Delete Highlight", systemImage: "trash", role: .destructive) { model.changeHighlight(h.id) { $0.deleted = true } }
+                }
+            }
+        }
+        .padding(.horizontal, 28).padding(.vertical, 12).padding(.bottom, 32)
+    }
+
+    private func color(_ h: Highlight) -> Color {
+        let all = model.palette.highlights
+        return all.isEmpty ? .gray : Color(argb: all[min(max(h.color, 0), all.count - 1)])
+    }
+}
+
+private struct NoteEditor: View {
+    let model: ReaderModel
+    let highlight: Highlight
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @FocusState private var writing: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(highlight.anchor.text).font(.system(.subheadline, design: .serif)).opacity(0.6).lineLimit(2)
+                Spacer(minLength: 16)
+                Button("Done") { dismiss() }.font(.body.weight(.semibold)).buttonStyle(Pressed())
+            }
+            TextField("Write a note", text: $text, axis: .vertical).font(.body).focused($writing).frame(maxHeight: .infinity, alignment: .top)
+        }
+        .padding(24)
+        .foregroundStyle(Color(argb: model.palette.text))
+        .environment(\.colorScheme, model.palette.dark ? .dark : .light)
+        .presentationDetents([.height(240), .large])
+        .presentationBackground(Color(argb: model.palette.background))
+        .onAppear { text = highlight.note; writing = true }
+        .onDisappear {
+            let note = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if note != highlight.note { model.changeHighlight(highlight.id) { $0.note = note } }
+        }
     }
 }
