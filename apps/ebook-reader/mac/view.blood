@@ -4,6 +4,8 @@ pub const BAR: f32 = 54.0
 pub const FOOT: f32 = 52.0
 pub const PANEL: f32 = 302.0
 const RAIL: f32 = 224.0
+/// Clears the window's close, minimise and zoom buttons, which lie over the top left corner.
+pub const TRAFFIC: f32 = 84.0
 
 pub fn row() -> quark.ui.Div<Msg> { quark.ui.div<Msg>().flex_row().items_center() }
 pub fn col() -> quark.ui.Div<Msg> { quark.ui.div<Msg>().flex_col() }
@@ -73,7 +75,7 @@ priv fn card(app: Desk, index: u64, w: f32, hero: bool, t: quark.ui.Theme) -> qu
 }
 
 priv fn shelves(app: Desk, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
-    let box = col().w(RAIL).h_full().pad(18.0, 26.0, 18.0, 18.0).gap(16.0).bg(t.colors.text.with_opacity(0.035))
+    let box = col().w(RAIL).h_full().pad(18.0, 40.0, 18.0, 18.0).gap(16.0).bg(t.colors.surface)
     if app.detail != "" {
         box = box.child(row().child(icon("chevron.left", "Back to shelves", "detail", "", t)).child(serif("Details", 19.0, 134.0)))
             .child(serif(app.data.detail, 21.0, 188.0)).child(quiet(app.data.byline, 188.0, t))
@@ -84,7 +86,9 @@ priv fn shelves(app: Desk, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
     } else {
         box = box.child(row().justify_between().w(188.0).child(serif("Shiori", 28.0, 130.0))
                 .child(icon("plus", "Add EPUB books", "pick", "", t).bg(t.colors.surface)))
-            .child(button("All Books", "shelf", "", app.shelf == "", t))
+            .child(row().w(188.0).h(34.0).px(10.0).rounded(8.0).bg(t.colors.text.with_opacity(if app.shelf == "" { 0.09 } else { 0.0 }))
+                .hover { s => s.bg(t.colors.text.with_opacity(0.07)) }.selected(app.shelf == "").id("shelf:").semantic_role(.Button)
+                .accessibility_label("All Books").on_click(.Do("shelf", "")).child(quark.ui.text("All Books")))
             .child(row().w(188.0).justify_between().child(quiet("SHELVES", 132.0, t)).child(icon("plus", "New shelf", "edit", "new", t)))
     }
     let list = col().scroll_y().flex_1().w(188.0).gap(4.0).id("shelves")

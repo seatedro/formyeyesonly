@@ -112,19 +112,21 @@ priv fn footer(app: Desk, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
 }
 
 pub fn reading(app: Desk, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
-    let bar = row().w_full().h(BAR).px(18.0).gap(4.0)
+    let left = row().w(170.0).gap(4.0)
         .child(icon("books.vertical", "Library", "library", "", t))
         .child(icon("list.bullet", "Contents", "panel", "Contents", t))
         .child(icon("magnifyingglass", "Search", "panel", "Search", t))
-    if app.data.back { bar = bar.child(icon("arrow.uturn.backward", "Back", "back", "", t)) }
-    bar = bar.child(quark.ui.spacer()).child(serif(app.data.title, 16.0, app.width - 420.0)).child(quark.ui.spacer())
+    if app.data.back { left = left.child(icon("arrow.uturn.backward", "Back", "back", "", t)) }
+    let right = row().w(236.0).gap(4.0).justify_end()
         .child(icon(if app.data.bookmarked { "bookmark.fill" } else { "bookmark" }, "Bookmark", "bookmark", "", t))
         .child(icon("note.text", "Notes", "panel", "Notes", t))
         .child(button("Aa", "panel", "Appearance", app.panel == "Appearance", t))
         .child(icon("arrow.up.left.and.arrow.down.right", "Full screen", "fullscreen", "", t))
+    let bar = row().w_full().h(BAR).pad(TRAFFIC, 0.0, 18.0, 0.0).child(move left)
+        .child(row().flex_1().justify_center().child(serif(app.data.title, 16.0, app.width - 540.0))).child(move right)
     let (w, h) = page_size(app)
     let page = row().w_full().h(h)
-    if app.panel != "" { page = page.child(side(app, t)) }
+    if app.panel != "" { page = page.child(side(app, quark.ui.Theme { colors: quark.ui.ThemeColors { text_muted: mix(t.colors.background, t.colors.text, 0.68), ..t.colors }, ..t })) }
     page = page.child(col().w(w).h(h).on_pointer("page").child(quark.ui.surface(1, w, h)))
     col().w_full().h_full().child(move bar).child(move page).child(footer(app, t))
 }

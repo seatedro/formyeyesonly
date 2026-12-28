@@ -1,13 +1,19 @@
 namespace shiori
 
 pub fn defaults() -> book.Settings {
-    book.Settings { version: 1, font_size: 18.5, line_height: 1.45, themes: [
+    book.Settings { version: 1, font_size: 18.5, line_height: 1.45, margin_top: 28.0, margin_bottom: 28.0, margin_left: 84.0, margin_right: 84.0, column_gap: 84.0, themes: [
         book.Theme { name: "Paper", dark: false, background: "#f9f5ed", text: "#2d2924", secondary: "#8f877b", link: "#80502f", selection: "#e9dcc2", highlights: ["#f5e19a", "#d3e2b6", "#c6dbe6", "#f1cbc3", "#dccfe6"] },
         book.Theme { name: "White", dark: false, background: "#ffffff", text: "#1f1f21", secondary: "#8a8a8f", link: "#2f5f9e", selection: "#d3e2f7", highlights: ["#fff1a8", "#cdeec4", "#c7e3fa", "#f9d0dd", "#e0d4f7"] },
         book.Theme { name: "Sepia", dark: false, background: "#eee0c6", text: "#483726", secondary: "#8b7557", link: "#8a4b1a", selection: "#dcc69c", highlights: ["#ecd082", "#c6d39a", "#bccfcd", "#e5b59d", "#d0bccd"] },
         book.Theme { name: "Night", dark: true, background: "#0b0a09", text: "#bdb6ab", secondary: "#746e65", link: "#c79a6b", selection: "#403729", highlights: ["#574a12", "#2f4a24", "#254456", "#5a2f32", "#443559"] },
     ] }
 }
+
+/// A step of `by` from one colour to another, as the eye sees it rather than as light adds up.
+pub fn mix(from: quark.Color, to: quark.Color, by: f32) -> quark.Color {
+    quark.Color.rgba(step(from.r, to.r, by), step(from.g, to.g, by), step(from.b, to.b, by), 255)
+}
+priv fn step(a: u8, b: u8, by: f32) -> u8 { (a.to_f32() + (b.to_f32() - a.to_f32()) * by + 0.5).to_u8() }
 
 pub fn color(hex: str) -> quark.Color { quark.Color.rgb(book.theme_color(hex)) }
 
@@ -18,7 +24,7 @@ pub fn reader_theme(s: book.Settings) -> quark.ui.Theme {
     quark.ui.Theme {
         light: !t.dark
         colors: quark.ui.ThemeColors {
-            background: paper, surface: ink.with_opacity(0.05), border: ink.with_opacity(0.13)
+            background: paper, surface: mix(paper, ink, 0.05), border: mix(paper, ink, 0.16)
             text: ink, text_strong: ink, text_muted: color(t.secondary)
             accent: color(t.link), accent_strong: color(t.link)
         }
@@ -31,6 +37,8 @@ pub fn library_theme(dark: bool) -> quark.ui.Theme {
     let t = reader_theme(s)
     t.colors.background = if dark { quark.Color.rgb(0x141210) } else { quark.Color.rgb(0xf6f1e8) }
     t.colors.text_muted = if dark { quark.Color.rgb(0xaea598) } else { quark.Color.rgb(0x70685e) }
+    t.colors.surface = mix(t.colors.background, t.colors.text, 0.04)
+    t.colors.border = mix(t.colors.background, t.colors.text, 0.16)
     t
 }
 
