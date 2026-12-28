@@ -100,7 +100,7 @@ struct ReaderView: View {
             .padding(.top, 14)
             .padding(.bottom, 4)
             .frame(maxWidth: .infinity)
-            .background(paper.shadow(.drop(color: .black.opacity(0.06), radius: 12, y: -2)).ignoresSafeArea())
+            .background(paper.shadow(.drop(color: .black.opacity(0.06), radius: 12, y: -2)), ignoresSafeAreaEdges: .all)
         }
         .opacity(controls ? 1 : 0)
         .allowsHitTesting(controls)

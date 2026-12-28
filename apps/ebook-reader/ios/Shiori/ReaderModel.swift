@@ -187,7 +187,7 @@ final class ReaderModel {
         let next = typesetter.after(page)
         guard request.isLatest(number) else { return }
         let previous = typesetter.before(page)
-        DispatchQueue.main.async { if request.isLatest(number) { model?.pager?.setNeighbours(previous: previous, next: next) } }
+        DispatchQueue.main.async { if request.isLatest(number) { model?.pager?.setNeighbours(preceding: previous, following: next) } }
     }
 
     /// For a turn that comes before the page is ready.

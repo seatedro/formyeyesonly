@@ -20,7 +20,7 @@ final class PagerView: UIView, UIGestureRecognizerDelegate, UIEditMenuInteractio
 
     private let model: ReaderModel
     private var previousView = PageLayer(), currentView = PageLayer(), nextView = PageLayer()
-    private var current: Page?, previous: Page?, next: Page?
+    private var current: Page?, preceding: Page?, following: Page?
     private var animator: UIViewPropertyAnimator?
     private var landing: (() -> Void)?
     private lazy var menu = UIEditMenuInteraction(delegate: self)
@@ -64,8 +64,8 @@ final class PagerView: UIView, UIGestureRecognizerDelegate, UIEditMenuInteractio
         settle()
         clearSelection()
         current = page
-        previous = nil
-        next = nil
+        preceding = nil
+        following = nil
         if fade, currentView.layer.contents != nil {
             UIView.transition(with: currentView, duration: 0.22, options: [.transitionCrossDissolve, .allowUserInteraction]) { self.currentView.show(page.image) }
         } else {
@@ -74,12 +74,12 @@ final class PagerView: UIView, UIGestureRecognizerDelegate, UIEditMenuInteractio
         accessibilityLabel = page.chapter.string(page.range)
     }
 
-    func setNeighbours(previous: Page?, next: Page?) {
-        self.previous = previous
-        self.next = next
+    func setNeighbours(preceding: Page?, following: Page?) {
+        self.preceding = preceding
+        self.following = following
         if animator == nil {
-            if let previous { previousView.show(previous.image) }
-            if let next { nextView.show(next.image) }
+            if let preceding { previousView.show(preceding.image) }
+            if let following { nextView.show(following.image) }
         }
     }
 
@@ -105,11 +105,11 @@ final class PagerView: UIView, UIGestureRecognizerDelegate, UIEditMenuInteractio
 
     private func ready(_ step: Int) -> Page? {
         if step > 0 {
-            if next == nil, let p = model.neighbour(1) { next = p; nextView.show(p.image) }
-            return next
+            if following == nil, let p = model.neighbour(1) { following = p; nextView.show(p.image) }
+            return following
         }
-        if previous == nil, let p = model.neighbour(-1) { previous = p; previousView.show(p.image) }
-        return previous
+        if preceding == nil, let p = model.neighbour(-1) { preceding = p; previousView.show(p.image) }
+        return preceding
     }
 
     private func finish(_ step: Int, from t: CGFloat, velocity: CGFloat = 0) {
@@ -142,12 +142,12 @@ final class PagerView: UIView, UIGestureRecognizerDelegate, UIEditMenuInteractio
     }
 
     private func land(_ step: Int) {
-        if step > 0, let page = next {
+        if step > 0, let page = following {
             (previousView, currentView, nextView) = (currentView, nextView, previousView)
-            (previous, current, next) = (current, page, nil)
-        } else if step < 0, let page = previous {
+            (preceding, current, following) = (current, page, nil)
+        } else if step < 0, let page = preceding {
             (previousView, currentView, nextView) = (nextView, previousView, currentView)
-            (previous, current, next) = (nil, page, current)
+            (preceding, current, following) = (nil, page, current)
         }
         bringSubviewToFront(currentView)
         bringSubviewToFront(previousView)
