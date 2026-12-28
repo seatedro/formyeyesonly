@@ -1,7 +1,7 @@
 namespace gallery
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, ui.MacUnsafeHost, Engine, EngineSource } {
+    provide { ui.WindowHost, ui.MacUnsafeHost, quark.app.MacWindow, Engine, EngineSource } {
         quark.app.run_ui<Gallery, Msg>(Gallery {}, .Some(.Open(0)), quark.app.WindowOptions { title: "Gallery", width: 960.0, height: 640.0 })
     }
 }

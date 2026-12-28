@@ -26,15 +26,34 @@ pub fn UiTestHarness.settle<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + s
 }
 
 pub fn UiTestHarness.input<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut h: UiTestHarness<U, A>, ev: ui.Input) {
-    h.scene.input(mut h.adapter, ev)
+    if !send_input(mut h.adapter, mut h.scene, ev) { h.scene.input(mut h.adapter, ev) }
     h.settle()
 }
 
-/// Where the element with this test id or id is, or `.None` when it is not built.
-pub fn UiTestHarness.bounds<U, A>(h: UiTestHarness<U, A>, name: str) -> Option<ui.Rect> {
-    let by_test = quark.ui.find_test_id(h.adapter.root, name)
-    h.scene.rect_of(if by_test.is_none() { quark.ui.find_id(h.adapter.root, name) } else { by_test })
+/// Offers a key to the app as a window does, and returns whether it took it.
+priv fn send_input<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut a: UiAdapter<U, A>, mut scene: ui.Scene<A>, ev: ui.Input) -> bool {
+    if ev is .Key { key, mods } { a.offer_key(mut scene, key, mods, true, false) } else { false }
 }
+
+pub fn UiTestHarness.act<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut h: UiTestHarness<U, A>, move action: A) {
+    ui.dispatch(mut h.scene, mut h.adapter, action)
+    h.settle()
+}
+
+/// Gives the app an event of the window, and returns whether it had an action for it.
+pub fn UiTestHarness.offer<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut h: UiTestHarness<U, A>, event: AppEvent) -> bool {
+    let took = h.adapter.offer(mut h.scene, event)
+    h.settle()
+    took
+}
+
+priv fn bounds_of<A>(root: quark.ui.AnyElement<A>, scene: ui.Scene<A>, name: str) -> Option<ui.Rect> {
+    let by_test = quark.ui.find_test_id(root, name)
+    scene.rect_of(if by_test.is_none() { quark.ui.find_id(root, name) } else { by_test })
+}
+
+/// Where the element with this test id or id is, or `.None` when it is not built.
+pub fn UiTestHarness.bounds<U, A>(h: UiTestHarness<U, A>, name: str) -> Option<ui.Rect> { bounds_of(h.adapter.root, h.scene, name) }
 
 /// Clicks the middle of the element with this test id or id; false when there is none.
 pub fn UiTestHarness.click_node<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut h: UiTestHarness<U, A>, name: str) -> bool {

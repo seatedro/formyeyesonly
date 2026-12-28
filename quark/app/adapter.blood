@@ -7,6 +7,35 @@ namespace quark.app
 pub trait UiApp<A> {
     fn view(app: Self, cx: quark.app.ViewContext) -> quark.ui.AnyElement<A>
     fn update(mut app: Self, move action: A, mut cx: quark.app.UiContext)
+    /// The action for something that happened to the window, or `.None` to leave it.
+    fn event(_app: Self, _event: quark.app.AppEvent) -> Option<A> { .None }
+}
+
+/// What holds the keyboard.
+@derive(Copy, Eq, Show)
+pub enum KeyTarget {
+    Window
+    /// A button or a slider reached with Tab, which uses Space, Enter and the arrow keys itself.
+    Control
+    /// A text field.
+    Field
+}
+
+pub enum AppEvent {
+    /// A key, before anything else sees it. While a text field has the keyboard only Escape, Enter and
+    /// chords that don't edit text come here. `down` is false when it is let go, and `repeats` is true
+    /// for the presses a held key makes. A letter is as typed, or lowercase with Command, Control or Option.
+    Key { key: ui.KeyIn, mods: ui.Mods, down: bool, repeats: bool, target: KeyTarget }
+    /// The first size, and each new one. `scale` is pixels to a point.
+    Resized { width: f32, height: f32, scale: f32 }
+    /// Other code called `quark_wake`.
+    Woke
+    /// Files dropped on the window, or opened with the app in Finder.
+    Files(Vec<str>)
+    /// The time asked for with `UiContext.after` is up.
+    Timer(u32)
+    /// The window is about to close.
+    Closing
 }
 
 /// Where a scrolling list stands.
@@ -23,6 +52,8 @@ pub struct ViewContext {
     pub theme: quark.ui.Theme
     pub width: f32
     pub height: f32
+    /// Pixels to a point.
+    pub scale: f32
     priv lists: Vec<ListPlace>
 }
 
@@ -50,7 +81,20 @@ pub fn ViewContext.window(cx: ViewContext, id: str, count: u64, row_height: f32)
 /// What an update can ask of the window.
 pub struct UiContext {
     priv quit: bool = false
+    priv fullscreen: bool = false
     priv draws: Vec<SurfaceDraw> = []
+    priv timers: Vec<(u64, u32)> = []
+    priv focus: Option<str> = .None
+    priv scrolls: Vec<(str, f32)> = []
+    priv requests: Vec<WindowRequest> = []
+}
+
+/// What an update asked of the window itself.
+pub enum WindowRequest {
+    Title(str)
+    Theme(quark.ui.Theme)
+    Copy(str)
+    Cursor(ui.PointerCursor)
 }
 
 pub fn UiContext.quit(mut cx: UiContext) { cx.quit = true }
@@ -58,6 +102,22 @@ pub fn UiContext.quit(mut cx: UiContext) { cx.quit = true }
 /// Asks `SurfaceSource` for a new image in `surface(slot, ..)`. Only the last request for a slot is
 /// drawn, once, before the next frame.
 pub fn UiContext.draw_surface(mut cx: UiContext, slot: u32, move params: Vec<f32>) { cx.draws.push(SurfaceDraw { slot, params }) }
+
+/// Sends `AppEvent.Timer(id)` after `ms` milliseconds.
+pub fn UiContext.after(mut cx: UiContext, ms: u64, id: u32) { cx.timers.push((ms, id)) }
+
+/// Moves the keyboard to the element with this id, or with "" away from any.
+pub fn UiContext.focus(mut cx: UiContext, move id: str) { cx.focus = .Some(move id) }
+
+/// Scrolls the `scroll_y` element or list with this id to `offset` points from its top.
+pub fn UiContext.scroll_to(mut cx: UiContext, move id: str, offset: f32) { cx.scrolls.push((id, offset)) }
+
+pub fn UiContext.set_title(mut cx: UiContext, move title: str) { cx.requests.push(.Title(move title)) }
+pub fn UiContext.set_theme(mut cx: UiContext, theme: quark.ui.Theme) { cx.requests.push(.Theme(theme)) }
+/// Puts text on the clipboard.
+pub fn UiContext.set_clipboard(mut cx: UiContext, move text: str) { cx.requests.push(.Copy(move text)) }
+pub fn UiContext.cursor(mut cx: UiContext, cursor: ui.PointerCursor) { cx.requests.push(.Cursor(cursor)) }
+pub fn UiContext.toggle_fullscreen(mut cx: UiContext) { cx.fullscreen = true }
 
 pub struct SurfaceDraw {
     pub slot: u32
@@ -78,13 +138,18 @@ pub struct UiAdapter<U, A> {
     pub cx: ViewContext
     /// Surfaces to draw before the next frame.
     pub draws: Vec<SurfaceDraw>
+    /// For the window to carry out, in order.
+    pub requests: Vec<WindowRequest>
     pub views: u64
+    priv scrolls: Vec<(str, f32)>
+    /// The size and scale the app was last told.
+    priv told: (f32, f32, f32)
 }
 
 pub fn UiAdapter.new<U: UiApp<A>, A>(move app: U, theme: quark.ui.Theme, width: f32, height: f32) -> UiAdapter<U, A> {
-    let cx = ViewContext { theme, width, height, lists: [] }
+    let cx = ViewContext { theme, width, height, scale: 2.0, lists: [] }
     let root = app.view(cx)
-    UiAdapter { app: move app, root: move root, cx: move cx, draws: [], views: 1 }
+    UiAdapter { app: move app, root: move root, cx: move cx, draws: [], requests: [], views: 1, scrolls: [], told: (0.0, 0.0, 0.0) }
 }
 
 priv fn UiAdapter.rebuild<U: UiApp<A>, A>(mut a: UiAdapter<U, A>) {
@@ -105,17 +170,68 @@ priv fn UiAdapter.dispatch<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + st
         s.draws.retain({ old => old.slot != d.slot })
         s.draws.push(move d)
     }
+    for r in move cx.requests {
+        if r is .Theme(theme) { s.cx.theme = theme }
+        s.requests.push(move r)
+    }
+    for t in cx.timers {
+        if s.app.event(.Timer(t.1)) is .Some(action) { cmds.after(std.time.millis(t.0.to_i64()), action) }
+    }
+    for t in move cx.scrolls { s.scrolls.push(move t) }
+    if cx.fullscreen { cmds.fullscreen() }
     if cx.quit { cmds.quit() }
     s.rebuild()
+    if cx.focus is .Some(name) { cmds.focus(if name == "" { ui.Id.none() } else { quark.ui.find_id(s.root, name) }) }
+}
+
+/// Gives the app an event, and returns whether it had an action for it.
+pub fn UiAdapter.offer<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut a: UiAdapter<U, A>, mut scene: ui.Scene<A>, event: AppEvent) -> bool {
+    let .Some(action) = a.app.event(event) else { return false }
+    ui.dispatch(mut scene, mut a, action.clone())
+    true
+}
+
+/// Whether a text field uses this key itself.
+priv fn edits_text(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if key is .Escape | .Enter { return false }
+    if !(mods.cmd || mods.ctrl) { return true }
+    match key {
+        .Char { ch } => ch == 'a' || ch == 'c' || ch == 'v' || ch == 'x' || ch == 'z'
+        .F { .. } => false
+        _ => true
+    }
+}
+
+/// Offers a key to the app before `ui` handles it, and returns whether the app took it.
+pub fn UiAdapter.offer_key<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut a: UiAdapter<U, A>, mut scene: ui.Scene<A>, key: ui.KeyIn, mods: ui.Mods, down: bool, repeats: bool) -> bool {
+    let focus = scene.focused()
+    let field = quark.ui.text_input_name(a.root, focus) is .Some(_)
+    if field && edits_text(key, mods) { return false }
+    let target: KeyTarget = if field { .Field } else if !focus.is_none() && scene.focus_visible() && !quark.ui.is_pointer(a.root, focus) { .Control } else { .Window }
+    a.offer(mut scene, .Key { key, mods, down, repeats, target })
 }
 
 /// Builds the view again when the scene's size or a list's rows moved. Call between the scene's
 /// input and its next step.
 pub fn UiAdapter.sync<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut a: UiAdapter<U, A>, mut scene: ui.Scene<A>) {
     let size = scene.vp()
-    let stale = size.w != a.cx.width || size.h != a.cx.height
-    a.cx.width = size.w
-    a.cx.height = size.h
+    if a.told != (size.w, size.h, a.cx.scale) {
+        a.told = (size.w, size.h, a.cx.scale)
+        a.cx.width = size.w
+        a.cx.height = size.h
+        if !a.offer(mut scene, .Resized { width: size.w, height: size.h, scale: a.cx.scale }) {
+            a.rebuild()
+            scene.invalidate()
+        }
+    }
+    for s in std.mem.take(mut a.scrolls) {
+        let id = quark.ui.find_id(a.root, s.0)
+        // A list that isn't on screen yet waits for the next frame.
+        let .Some(r) = scene.rect_of(id) else { a.scrolls.push(s.clone()); continue }
+        let by = std.num.max(s.1, 0.0) - scene.scroll_of(id)
+        if by != 0.0 { scene.input(mut a, .Wheel { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5, dy: by, precise: true }) }
+    }
+    let stale = false
     let seen: Vec<ListPlace> = []
     quark.ui.each_list(a.root, { id, name, w =>
         let height = if scene.rect_of(id) is .Some(r) { r.h } else { size.h }
