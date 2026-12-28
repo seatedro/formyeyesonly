@@ -1,0 +1,282 @@
+namespace sync
+
+/// One file of a recording, as speech recognition heard it. An entry of `words` may hold several words, as
+/// some recognisers time phrases. Times are in milliseconds from the start of the file.
+@derive(std.Json)
+pub struct Track {
+    pub name: str
+    pub duration: u32
+    pub words: Vec<str>
+    pub starts: Vec<u32>
+    pub ends: Vec<u32>
+}
+
+/// Everything heard so far. This is all that the library asks of speech recognition. Files that weren't
+/// heard yet can be left out, and the book aligned again later.
+@derive(std.Json)
+pub struct Transcript {
+    pub version: u32
+    pub recogniser: str
+    pub language: str
+    pub tracks: Vec<Track>
+}
+
+pub const TRANSCRIPT_VERSION: u32 = 1
+
+/// Why something could not be read.
+@derive(std.Eq, std.Show)
+pub enum SyncError {
+    Malformed { reason: str }
+    /// Saved by a newer version. It must not be overwritten.
+    Newer
+}
+
+pub fn Transcript.from_json(text: str) -> Transcript fails { SyncError } {
+    let t = try { std.json.decode<Transcript>(text)? } catch { e => fail SyncError.Malformed { reason: "$e" } }
+    if t.version > TRANSCRIPT_VERSION { fail SyncError.Newer }
+    for track in t.tracks {
+        if track.starts.len() != track.words.len() || track.ends.len() != track.words.len() { fail SyncError.Malformed { reason: "${track.name}: words and times differ in number" } }
+    }
+    t
+}
+
+/// A section of the book: its text as the core reads it, and where its blocks start.
+pub struct Section { pub path: str, pub text: str, pub breaks: Vec<u32> }
+
+pub fn sections_of(mut b: book.Book) -> Vec<Section> fails { book.BookError } {
+    let out: Vec<Section> = []
+    for i in 0..b.info.sections.len() {
+        let ch = b.chapter(i)?
+        out.push(Section { path: ch.path.clone(), breaks: [k.start for k in ch.blocks], text: ch.text })
+    }
+    out
+}
+
+/// When a stretch of the book's text is spoken.
+@derive(Copy, std.Eq, std.Show)
+pub struct Timed {
+    pub section: u32
+    pub start: u32
+    pub end: u32
+    pub track: u32
+    pub from: u32
+    pub to: u32
+    /// From 1 to 100. Below 50 the time was worked out from the words around it.
+    pub confidence: u32
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct TrackInfo { pub name: str, pub duration: u32 }
+
+@derive(std.Eq, std.Show)
+pub struct SectionInfo {
+    pub path: str
+    /// Say whether a text is still the one that was aligned.
+    pub length: u32
+    pub check: u32
+    pub sentences: Vec<(u32, u32)>
+}
+
+/// A recording tied to a book.
+@derive(std.Eq, std.Show)
+pub struct Sync {
+    pub book: str
+    pub maker: str
+    pub tracks: Vec<TrackInfo>
+    pub sections: Vec<SectionInfo>
+    /// In the order of the text.
+    pub words: Vec<Timed>
+    /// Indexes into `words` in the order of the recording.
+    pub order: Vec<u32>
+}
+
+priv fn section_infos(sections: Vec<Section>) -> Vec<SectionInfo> {
+    [SectionInfo { path: s.path.clone(), length: s.text.len().to_u32(), check: std.hash.crc32(s.text), sentences: sentences_of(s.text, s.breaks) } for s in sections]
+}
+
+pub fn Sync.new(book: str, maker: str, move tracks: Vec<TrackInfo>, sections: Vec<Section>, move words: Vec<Timed>) -> Sync {
+    let s = Sync { book: book.clone(), maker: maker.clone(), tracks, sections: section_infos(sections), words, order: [] }
+    s.words.sort_by { (a: Timed, b: Timed) -> Ordering => (a.section.to_u64() << 32 | a.start.to_u64()).cmp(b.section.to_u64() << 32 | b.start.to_u64()) }
+    s.order = in_recording_order(s.words)
+    s
+}
+
+priv fn in_recording_order(words: Vec<Timed>) -> Vec<u32> {
+    let keys: Vec<(u64, u32)> = []
+    for i in 0..words.len() { keys.push((words[i].track.to_u64() << 32 | words[i].from.to_u64(), i.to_u32())) }
+    keys.sort_by { (a: (u64, u32), b: (u64, u32)) -> Ordering => match a.0.cmp(b.0) { .Equal => a.1.cmp(b.1), other => other } }
+    [k.1 for k in keys]
+}
+
+/// Words of all sections in one row, and where each section starts in it.
+priv struct Whole { side: Side, section: Vec<u32>, opens: Vec<bool>, closes: Vec<bool> }
+
+priv fn whole_of(sections: Vec<Section>, english: bool) -> Whole {
+    let words: Vec<Word> = []
+    let section: Vec<u32> = []
+    let opens: Vec<bool> = []
+    let closes: Vec<bool> = []
+    for i in 0..sections.len() {
+        let found = words_of(sections[i].text, english)
+        let sentences = sentences_of(sections[i].text, sections[i].breaks)
+        let k: u64 = 0
+        for w in found {
+            while k < sentences.len() && sentences[k].1 <= w.start { k += 1 }
+            opens.push(k < sentences.len() && w.start == sentences[k].0)
+            closes.push(k < sentences.len() && w.end == sentences[k].1)
+            section.push(i.to_u32())
+        }
+        words.append_move(move found)
+    }
+    Whole { side: side_of(move words), section, opens, closes }
+}
+
+/// The words of a file with their times. An entry of several words shares its time out by length.
+priv fn hear(t: Track, english: bool) -> (Side, Vec<u32>, Vec<u32>) {
+    let text = ""
+    let entries: Vec<u32> = []
+    for w in t.words { if text != "" { text.push_byte(' ') }; entries.push(text.len().to_u32()); text.push(w) }
+    let words = words_of(text, english)
+    let from: Vec<u32> = []
+    let to: Vec<u32> = []
+    let k: u64 = 0
+    let last: u32 = 0
+    for n in 0..words.len() {
+        let w = words[n]
+        while k + 1 < entries.len() && entries[k + 1] <= w.start { k += 1 }
+        let e = k
+        while e + 1 < entries.len() && entries[e + 1] < w.end { e += 1 }
+        // The punctuation of an entry takes no time.
+        let opens = n == 0 || words[n - 1].end <= entries[k]
+        let closes = n + 1 == words.len() || (e + 1 < entries.len() && words[n + 1].start >= entries[e + 1])
+        let a = if opens { t.starts[k] } else { moment(t, entries, k, w.start) }
+        let b = if closes { t.ends[e] } else { moment(t, entries, e, w.end) }
+        // Times that run backwards would make the page jump.
+        a = std.num.max(a, last)
+        last = a
+        from.push(a)
+        to.push(std.num.max(a, b))
+    }
+    (side_of(move words), from, to)
+}
+
+priv fn moment(t: Track, entries: Vec<u32>, k: u64, at: u32) -> u32 {
+    let length = std.num.max(t.words[k].len(), 1)
+    let into = std.num.min((at - entries[k]).to_u64(), length)
+    let from = t.starts[k].to_u64()
+    let to = std.num.max(t.ends[k].to_u64(), from)
+    std.num.min(from + (to - from) * into / length, 0xffff_fff0).to_u32()
+}
+
+/// Milliseconds a letter takes this narrator, from words whose successor is known too.
+priv fn pace(pairs: Vec<Pair>, book: Side, from: Vec<u32>) -> u64 {
+    let time: u64 = 0
+    let letters: u64 = 0
+    for i in 1..pairs.len() {
+        let p = pairs[i - 1]
+        let q = pairs[i]
+        if !p.keep || !q.keep || p.likeness < 100 || q.likeness < 100 || passed(p, q) > 0 { continue }
+        let took = (from[q.heard.to_u64()] - from[p.heard.to_u64()]).to_u64()
+        // Leave out pauses.
+        if took > 1200 { continue }
+        time += took
+        letters += book.words[p.at.to_u64()].key.len() + 1
+    }
+    if letters < 50 { 65 } else { std.num.clamp(time / letters, 25, 200) }
+}
+
+/// Aligns what was heard with the book. Words it isn't sure of are left out.
+pub fn align(book: str, sections: Vec<Section>, t: Transcript) -> Sync {
+    let english = t.language == "en" || t.language.starts_with("en-") || t.language.starts_with("en_")
+    let whole = whole_of(sections, english)
+    let places = runs_of(whole.side.words, 0, whole.side.words.len(), RUN)
+    let taken = Vec.filled<bool>(whole.side.words.len(), false)
+    let results: Vec<(u64, u64, Vec<Timed>)> = []
+    for i in 0..t.tracks.len() {
+        let (heard, from, to) = hear(t.tracks[i], english)
+        let pairs = place(heard, whole.side, places)
+        judge(mut pairs, whole.opens, whole.closes)
+        let timed = times(pairs, whole, from, to, i.to_u32())
+        results.push((timed.len(), i, timed))
+    }
+    // If two files hold the same words, the one with more of the book keeps them.
+    results.sort_by { (a: (u64, u64, Vec<Timed>), b: (u64, u64, Vec<Timed>)) -> Ordering => match b.0.cmp(a.0) { .Equal => a.1.cmp(b.1), other => other } }
+    let words: Vec<Timed> = []
+    for r in results {
+        for w in r.2 {
+            // `start` still counts words here.
+            let at = w.start.to_u64()
+            if taken[at] { continue }
+            taken[at] = true
+            words.push(Timed { start: whole.side.words[at].start, end: whole.side.words[at].end, ..w })
+        }
+    }
+    Sync.new(book, t.recogniser, [TrackInfo { name: k.name.clone(), duration: k.duration } for k in t.tracks], sections, move words)
+}
+
+/// Gives each kept word its time, and works out the times of single words missed between them.
+priv fn times(pairs: Vec<Pair>, whole: Whole, from: Vec<u32>, to: Vec<u32>, track: u32) -> Vec<Timed> {
+    let out: Vec<Timed> = []
+    let words: view Vec<Word> = whole.side.words
+    let pace_ms = pace(pairs, whole.side, from)
+    let previous: Option<Pair> = .None
+    let previous_end: u32 = 0
+    for p in pairs {
+        if !p.keep { continue }
+        let a = from[p.heard.to_u64()]
+        let letters: u64 = 0
+        for k in 0..p.count.to_u64() { letters += words[p.at.to_u64() + k].key.len() }
+        // Some recognisers let a word last through the pause after it.
+        let most = a.to_u64() + letters * pace_ms * 5 / 2 + 250
+        let b = std.num.min(to[(p.heard + p.heard_count.to_u32() - 1).to_u64()].to_u64(), most).to_u32()
+        if previous is .Some(q) {
+            let missing = (p.at - q.at - q.count.to_u32()).to_u64()
+            let extra = p.heard - q.heard - q.heard_count.to_u32()
+            if missing > 0 && (missing <= FEW || (extra == 0 && missing <= UNHEARD)) {
+                let start = previous_end
+                let end = a
+                if extra > 0 {
+                    start = std.num.max(from[(q.heard + q.heard_count.to_u32()).to_u64()], start)
+                    end = std.num.min(std.num.max(to[(p.heard - 1).to_u64()], start), a)
+                }
+                spread(words, whole.section, (q.at + q.count.to_u32()).to_u64(), missing, start, std.num.max(start, end), pace_ms, track, mut out)
+            }
+        }
+        let confidence = if p.likeness == 100 { p.support.to_u32() } else if p.likeness > 0 { p.support.to_u32() * 85 / 100 } else { p.support.to_u32() * 60 / 100 }
+        let done: u64 = 0
+        for k in 0..p.count.to_u64() {
+            let at = p.at.to_u64() + k
+            let length = words[at].key.len()
+            let span = (std.num.max(b, a) - a).to_u64()
+            let s = a.to_u64() + span * done / std.num.max(letters, 1)
+            done += length
+            let e = a.to_u64() + span * done / std.num.max(letters, 1)
+            out.push(Timed { section: whole.section[at], start: at.to_u32(), end: 0, track, from: s.to_u32(), to: e.to_u32(), confidence: std.num.max(confidence, 1) })
+        }
+        previous = .Some(p)
+        previous_end = b
+    }
+    out
+}
+
+/// The most words worked out from their neighbours if something else was heard there, and if nothing was.
+priv const FEW: u64 = 12
+priv const UNHEARD: u64 = 80
+
+/// Shares the time between two known words out to those missed between them, if they fit in it.
+priv fn spread(words: Vec<Word>, section: Vec<u32>, at: u64, count: u64, from: u32, to: u32, pace_ms: u64, track: u32, mut out: Vec<Timed>) {
+    let letters: u64 = 0
+    for k in at..at + count { letters += words[k].key.len() + 1 }
+    let room = (to - from).to_u64()
+    let need = letters * pace_ms
+    // Too little time means they were skipped, and too much that something else was said. Recognisers
+    // sometimes miss whole sentences, and then the time has to fit well.
+    if count <= FEW { if room * 100 < need * 40 || room > need * 3 + 1500 { return } }
+    else if room * 100 < need * 80 || room * 100 > need * 180 { return }
+    let done: u64 = 0
+    for k in at..at + count {
+        let s = from.to_u64() + room * done / letters
+        done += words[k].key.len() + 1
+        out.push(Timed { section: section[k], start: k.to_u32(), end: 0, track, from: s.to_u32(), to: (from.to_u64() + room * done / letters).to_u32(), confidence: if count <= FEW { 40 } else { 30 } })
+    }
+}

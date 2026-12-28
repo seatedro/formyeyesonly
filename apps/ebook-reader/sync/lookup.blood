@@ -1,0 +1,149 @@
+/// Questions an app asks while it plays or shows a book.
+namespace sync
+
+/// What is being read out at a moment.
+@derive(Copy, std.Eq, std.Show)
+pub struct Spoken {
+    /// 1 if the text at this moment is known. 0 in a stretch that matches nothing, where the word is the last one known
+    /// before it, or the first one if there is none.
+    pub known: u32
+    pub section: u32
+    pub start: u32
+    pub end: u32
+    pub sentence_start: u32
+    pub sentence_end: u32
+    /// When the answer changes, for a timer. The end of time if it doesn't.
+    pub until: u32
+    pub confidence: u32
+}
+
+/// Where to play from to hear a place in the text.
+@derive(Copy, std.Eq, std.Show)
+pub struct Moment {
+    /// 1 if the place itself is spoken there. 0 if it isn't in the recording and this is the next word that is, or the
+    /// last one if none follows.
+    pub known: u32
+    pub track: u32
+    pub at: u32
+    /// The word found there.
+    pub section: u32
+    pub start: u32
+    pub end: u32
+}
+
+/// The longest pause within which the last word still counts as the one being read.
+priv const PAUSE: u32 = 4000
+
+pub fn Sync.sentence(s: Sync, section: u32, offset: u32) -> (u32, u32) {
+    if section.to_u64() >= s.sections.len() { return (offset, offset) }
+    let all: view Vec<(u32, u32)> = s.sections[section.to_u64()].sentences
+    let lo: u64 = 0
+    let hi = all.len()
+    while lo < hi { let mid = (lo + hi) / 2; if all[mid].0 <= offset { lo = mid + 1 } else { hi = mid } }
+    if lo == 0 { (offset, offset) } else { all[lo - 1] }
+}
+
+/// The word read out at `time` in a file, or .None if nothing in the file is known.
+pub fn Sync.spoken(s: Sync, track: u32, time: u32) -> Option<Spoken> {
+    let key = track.to_u64() << 32 | time.to_u64()
+    let lo: u64 = 0
+    let hi = s.order.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let w = s.words[s.order[mid].to_u64()]
+        if (w.track.to_u64() << 32 | w.from.to_u64()) <= key { lo = mid + 1 } else { hi = mid }
+    }
+    let next: Option<Timed> = if lo < s.order.len() { .Some(s.words[s.order[lo].to_u64()]) } else { .None }
+    let next_from: u32 = if next is .Some(w) && w.track == track { w.from } else { std.u32.MAX }
+    if lo > 0 {
+        let w = s.words[s.order[lo - 1].to_u64()]
+        if w.track == track {
+            let (from, to) = s.sentence(w.section, w.start)
+            let quiet = next_from == std.u32.MAX || next_from > w.to + PAUSE
+            let known = !quiet || time < w.to + 600
+            let until = if quiet && known { std.num.min(w.to + 600, next_from) } else { next_from }
+            return .Some(Spoken { known: if known { 1 } else { 0 }, section: w.section, start: w.start, end: w.end, sentence_start: from, sentence_end: to, until, confidence: w.confidence })
+        }
+    }
+    if next is .Some(w) && w.track == track {
+        let (from, to) = s.sentence(w.section, w.start)
+        return .Some(Spoken { known: 0, section: w.section, start: w.start, end: w.end, sentence_start: from, sentence_end: to, until: w.from, confidence: 0 })
+    }
+    .None
+}
+
+/// Where the word at `offset` is spoken, or the next word that is.
+pub fn Sync.moment(s: Sync, section: u32, offset: u32) -> Option<Moment> {
+    if s.words.len() == 0 { return .None }
+    let key = section.to_u64() << 32 | offset.to_u64()
+    let lo: u64 = 0
+    let hi = s.words.len()
+    // The first word that ends after the place.
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if (s.words[mid].section.to_u64() << 32 | s.words[mid].end.to_u64()) <= key { lo = mid + 1 } else { hi = mid }
+    }
+    let w = s.words[std.num.min(lo, s.words.len() - 1)]
+    // The space before a word counts as the word.
+    let known = lo < s.words.len() && w.section == section && w.start <= offset + 2
+    .Some(Moment { known: if known { 1 } else { 0 }, track: w.track, at: w.from, section: w.section, start: w.start, end: w.end })
+}
+
+/// The timed words that touch `start..end` of a section, as indexes into `words`.
+pub fn Sync.range(s: Sync, section: u32, start: u32, end: u32) -> (u64, u64) {
+    let bounds: [u64; 2] = [0, 0]
+    for side in 0u64..2 {
+        let lo: u64 = 0
+        let hi = s.words.len()
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let w = s.words[mid]
+            let below = w.section < section || (w.section == section && (if side == 0 { w.end <= start } else { w.start < end }))
+            if below { lo = mid + 1 } else { hi = mid }
+        }
+        bounds[side] = lo
+    }
+    (bounds[0], std.num.max(bounds[0], bounds[1]))
+}
+
+/// Whether a chapter still has the text that was aligned.
+pub fn Sync.fits(s: Sync, section: u64, text: str) -> bool {
+    section < s.sections.len() && s.sections[section].length.to_u64() == text.len() && s.sections[section].check == std.hash.crc32(text)
+}
+
+@derive(std.Json)
+pub struct Coverage { pub path: str, pub sentences: u64, pub timed: u64 }
+
+/// A stretch of a file whose words are not in the book, or were not recognised.
+@derive(std.Json)
+pub struct Gap { pub track: u32, pub from: u32, pub to: u32 }
+
+@derive(std.Json)
+pub struct Summary { pub maker: str, pub words: u64, pub tracks: Vec<TrackInfo>, pub sections: Vec<Coverage>, pub gaps: Vec<Gap> }
+
+/// How much of the book is tied to the recording, for the app to show.
+pub fn Sync.summary(s: Sync) -> Summary {
+    let sections: Vec<Coverage> = []
+    let i: u64 = 0
+    for n in 0..s.sections.len() {
+        let timed: u64 = 0
+        for k in s.sections[n].sentences {
+            while i < s.words.len() && (s.words[i].section.to_u64() < n || (s.words[i].section.to_u64() == n && s.words[i].end <= k.0)) { i += 1 }
+            if i < s.words.len() && s.words[i].section.to_u64() == n && s.words[i].start < k.1 { timed += 1 }
+        }
+        sections.push(Coverage { path: s.sections[n].path.clone(), sentences: s.sections[n].sentences.len(), timed })
+    }
+    let gaps: Vec<Gap> = []
+    let k: u64 = 0
+    for t in 0..s.tracks.len() {
+        let last: u32 = 0
+        while k < s.order.len() && s.words[s.order[k].to_u64()].track.to_u64() == t {
+            let w = s.words[s.order[k].to_u64()]
+            if w.from > last + PAUSE { gaps.push(Gap { track: t.to_u32(), from: last, to: w.from }) }
+            last = std.num.max(last, w.to)
+            k += 1
+        }
+        if s.tracks[t].duration > last + PAUSE { gaps.push(Gap { track: t.to_u32(), from: last, to: s.tracks[t].duration }) }
+    }
+    Summary { maker: s.maker.clone(), words: s.words.len(), tracks: s.tracks.clone(), sections, gaps }
+}

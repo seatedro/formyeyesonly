@@ -17,7 +17,7 @@ case "${1:-}" in
 esac
 out="build/$1"
 mkdir -p "$out"
-cp cabi/include/book_host.h "$out/"
+cp cabi/include/book_host.h cabi/include/book_sync.h "$out/"
 set -- book.cabi --emit staticlib --emit-header "$out/book.h" -o "$out/libbook.a" ${target:+--target "$target"}
 if [ "$(uname)" = Darwin ]; then
     # Blood needs Apple's clang, so /usr/bin goes first. Xcode's own build settings would confuse it.

@@ -1,0 +1,40 @@
+namespace book
+
+/// A book of one chapter with narration, for the tests of this package and of `sync`.
+pub fn narrated(body: str, smil: str) -> Vec<u8> fails { zip.Error } {
+    pack([
+        file("META-INF/container.xml", CONTAINER)
+        file("OEBPS/book.opf", """
+<package version="3.0" unique-identifier="uid"><metadata><dc:title>Test</dc:title><dc:identifier id="uid">urn:x:1</dc:identifier><dc:language>en</dc:language></metadata>
+<manifest><item id="c" href="text/c.xhtml" media-type="application/xhtml+xml" media-overlay="o"/><item id="o" href="smil/c.smil" media-type="application/smil+xml"/>
+<item id="a" href="audio/c.mp3" media-type="audio/mpeg"/></manifest><spine><itemref idref="c"/></spine></package>
+""")
+        file("OEBPS/text/c.xhtml", "<html><head><title>One</title></head><body>$body</body></html>")
+        file("OEBPS/smil/c.smil", "<smil xmlns='http://www.w3.org/ns/SMIL' version='3.0'><body>$smil</body></smil>")
+        file("OEBPS/audio/c.mp3", "sound")
+    ])?
+}
+
+test "narration in a book is found with its times" {
+    let b = Book.open(narrated("<p><span id='a'>One.</span> <span id='b'>Two.</span></p>", """
+<seq epub:textref='../text/c.xhtml'><par><text src='../text/c.xhtml#a'/><audio src='../audio/c.mp3' clipBegin='0:00:01.500' clipEnd='2.75s'/></par>
+<par><text src='../text/c.xhtml#b'/><audio src='../audio/c.mp3' clipBegin='2750ms'/></par>
+<par><text src='../text/c.xhtml#b'/></par><par><text src='../text/no.xhtml#b'/><audio src='../audio/c.mp3'/></par>
+<par><text src='../text/c.xhtml#b'/><audio src='https://example.com/a.mp3'/></par></seq>
+""")?)?
+    let clips = b.narration()?
+    assert clips.len() == 2
+    assert clips[0] == Clip { section: 0, fragment: "a", audio: "OEBPS/audio/c.mp3", from: 1500, to: 2750 }
+    assert clips[1] == Clip { section: 0, fragment: "b", audio: "OEBPS/audio/c.mp3", from: 2750, to: std.u32.MAX }
+    let ch = b.chapter(0)?
+    assert ch.element("a") == .Some((0, 4)) && ch.element("b") == .Some((5, 9)) && ch.element("c") is .None
+}
+
+test "clock values" {
+    for (s, ms) in [("1:02:03.5", 3723500u32), ("02:03", 123000), ("12.345s", 12345), ("300ms", 300), ("2min", 120000), ("1h", 3600000), ("7", 7000)] { assert clock_value(s) == .Some(ms) }
+    for s in ["", "x", "1:x", "-4s", "9999999999h"] { assert clock_value(s) is .None }
+}
+
+test "a book without narration has none" {
+    assert Book.open(one_chapter("<p>One.</p>", "")?)?.narration()?.len() == 0
+}

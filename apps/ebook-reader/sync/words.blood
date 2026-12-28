@@ -1,0 +1,274 @@
+/// Cuts text into words and brings them to one form, so that what was heard can be compared with what is
+/// printed: "Mr. Bennet's 21st" and "mister bennets twenty first" become the same.
+namespace sync
+
+/// A word of the book, or one that was heard.
+pub struct Word {
+    /// Its form for comparing.
+    pub key: str
+    pub hash: u64
+    /// Bytes in the text it came from.
+    pub start: u32
+    pub end: u32
+    pub number: bool
+}
+
+/// The plain letter under each of U+00E0 to U+017F, with * where there is none or it takes two.
+priv const PLAIN: str = "aaaaaa*ceeeeiiiidnooooo*ouuuuy*yaaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiii**jjkkkllllllllllnnnnnnnnnoooooo**rrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs"
+
+/// Adds a letter without its accent.
+priv fn push_plain(mut key: str, c: u32) {
+    if c == 0xe6 { key.push("ae"); return }
+    if c == 0x153 { key.push("oe"); return }
+    if c == 0xdf { key.push("ss"); return }
+    if c >= 0xe0 && c < 0x180 {
+        let plain = PLAIN.byte((c - 0xe0).to_u64())
+        if plain != '*' { key.push_byte(plain); return }
+    }
+    std.text.push_scalar(mut key, c)
+}
+
+/// Characters of scripts written without spaces. Each counts as a word.
+priv fn stands_alone(c: u32) -> bool {
+    (c >= 0x3041 && c <= 0x30ff) || (c >= 0x3400 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0x20000 && c <= 0x3ffff)
+}
+
+priv fn is_apostrophe(c: u32) -> bool { c == 0x27 || c == 0x2019 || c == 0x2018 || c == 0x2bc }
+
+priv fn is_ascii_digit(c: u32) -> bool { c >= 0x30 && c <= 0x39 }
+
+/// The value of a spoken number below 100 and whether it is an ordinal, or .None.
+priv fn number_word(w: str) -> Option<(u64, bool)> {
+    let v: (u64, bool) = match w {
+        "zero" => (0, false), "one" => (1, false), "two" => (2, false), "three" => (3, false), "four" => (4, false), "five" => (5, false)
+        "six" => (6, false), "seven" => (7, false), "eight" => (8, false), "nine" => (9, false), "ten" => (10, false), "eleven" => (11, false)
+        "twelve" => (12, false), "thirteen" => (13, false), "fourteen" => (14, false), "fifteen" => (15, false), "sixteen" => (16, false)
+        "seventeen" => (17, false), "eighteen" => (18, false), "nineteen" => (19, false), "twenty" => (20, false), "thirty" => (30, false)
+        "forty" => (40, false), "fifty" => (50, false), "sixty" => (60, false), "seventy" => (70, false), "eighty" => (80, false), "ninety" => (90, false)
+        "first" => (1, true), "second" => (2, true), "third" => (3, true), "fourth" => (4, true), "fifth" => (5, true), "sixth" => (6, true)
+        "seventh" => (7, true), "eighth" => (8, true), "ninth" => (9, true), "tenth" => (10, true), "eleventh" => (11, true), "twelfth" => (12, true)
+        "thirteenth" => (13, true), "fourteenth" => (14, true), "fifteenth" => (15, true), "sixteenth" => (16, true), "seventeenth" => (17, true)
+        "eighteenth" => (18, true), "nineteenth" => (19, true), "twentieth" => (20, true), "thirtieth" => (30, true), "fortieth" => (40, true)
+        "fiftieth" => (50, true), "sixtieth" => (60, true), "seventieth" => (70, true), "eightieth" => (80, true), "ninetieth" => (90, true)
+        _ => return .None
+    }
+    .Some(v)
+}
+
+/// The short and the long form of a title or the like, brought to one of them.
+priv fn one_form(w: str) -> str {
+    let short = match w {
+        "mister" => "mr", "missus" | "missis" => "mrs", "doctor" => "dr", "saint" | "street" => "st", "versus" => "vs", "captain" => "capt"
+        "colonel" => "col", "general" => "gen", "reverend" => "rev", "professor" => "prof", "lieutenant" | "lt" => "lieut", "esquire" => "esq"
+        "junior" => "jr", "senior" => "sr", "sergeant" => "sergt", "sgt" => "sergt", "honourable" | "honorable" => "hon", "company" => "co"
+        "etc" => "etcetera", "okay" => "ok", "brothers" => "bros", "mount" => "mt", "volume" => "vol"
+        _ => return w.clone()
+    }
+    short
+}
+
+/// The value of a Roman numeral in its usual form, up to 399.
+priv fn roman_value(s: [u8]) -> Option<u64> {
+    if s.len() == 0 || s.len() > 12 { return .None }
+    let total: u64 = 0
+    let i: u64 = 0
+    for (digits, value, most) in [("C", 100u64, 3u64), ("XC", 90, 1), ("L", 50, 1), ("XL", 40, 1), ("X", 10, 3), ("IX", 9, 1), ("V", 5, 1), ("IV", 4, 1), ("I", 1, 3)] {
+        let count: u64 = 0
+        while count < most && std.bytes.starts_with(s[i..], digits) { i += digits.len(); total += value; count += 1 }
+    }
+    if i == s.len() && total > 0 { .Some(total) } else { .None }
+}
+
+priv fn numbered_thing(w: str) -> bool {
+    match w { "chapter" | "book" | "part" | "vol" | "volume" | "act" | "scene" | "letter" | "canto" | "section" | "stave" | "epilogue" | "number" => true, _ => false }
+}
+
+/// A piece of text between spaces and punctuation, before numbers are put together.
+priv struct Raw { key: str, start: u32, end: u32, value: Option<u64>, ordinal: bool, digits: bool, joined: bool }
+
+priv fn cut(text: str) -> Vec<Raw> {
+    let b: [u8] = text
+    let out: Vec<Raw> = []
+    let key = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    let upper = true
+    let letters = false
+    let last_end: u64 = 0
+    // One step past the end closes the last word.
+    while i <= b.len() {
+        let c: u32 = if i < b.len() { std.text.scalar_at(text, i) } else { 0x20 }
+        let size: u64 = if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        let low: u32 = std.text.fold_char(std.text.Char(c))
+        let is_digit = is_ascii_digit(c)
+        let is_letter = (low >= 'a' && low <= 'z') || (c >= 0x80 && std.text.is_alphanumeric(std.text.Char(c)))
+        let alone = c >= 0x3041 && stands_alone(c)
+        // Accents of their own belong to the letter before them, and soft hyphens are not there to be read.
+        if key != "" && ((c >= 0x300 && c <= 0x36f) || c == 0xad || (c >= 0x200b && c <= 0x200d) || c == 0x2060) { i += size; continue }
+        if (is_letter || is_digit) && !alone && (key == "" || (letters == is_letter) || (is_letter && !letters)) {
+            if key == "" { start = i; upper = true; letters = is_letter }
+            if is_letter { letters = true }
+            if low == c && is_letter { upper = false }
+            push_plain(mut key, low)
+            i += size
+            continue
+        }
+        if key != "" {
+            // don't, 10,000 and 3.5 stay whole.
+            let next = if i + size < b.len() { b[i + size].to_u32() } else { 0x20 }
+            let next_letter = (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || next >= 0xc3
+            if is_apostrophe(c) && letters && next_letter { i += size; continue }
+            if c == ',' && !letters && is_ascii_digit(next) && i + 3 < b.len() && is_ascii_digit(b[i + 2].to_u32()) && is_ascii_digit(b[i + 3].to_u32()) { i += size; continue }
+            finish(mut out, text, mut key, start, i, upper && letters, last_end)
+            last_end = i
+        }
+        if alone { out.push(Raw { key: std.text.from_scalar(c), start: i.to_u32(), end: (i + size).to_u32(), value: .None, ordinal: false, digits: false, joined: false }); last_end = i + size }
+        if c == '&' { out.push(Raw { key: "and", start: i.to_u32(), end: (i + size).to_u32(), value: .None, ordinal: false, digits: false, joined: false }); last_end = i + size }
+        i += size
+    }
+    out
+}
+
+priv fn finish(mut out: Vec<Raw>, text: str, mut key: str, start: u64, end: u64, upper: bool, last_end: u64) {
+    let k = std.mem.take(mut key)
+    let kb: [u8] = k
+    let first = kb[0].to_u32()
+    let value: Option<u64> = .None
+    let ordinal = false
+    let digits = false
+    if is_ascii_digit(first) {
+        let n: u64 = 0
+        while n < kb.len() && is_ascii_digit(kb[n].to_u32()) { n += 1 }
+        let tail: view str = k[n..]
+        if n < 13 && (tail == "" || tail == "st" || tail == "nd" || tail == "rd" || tail == "th" || tail == "d") {
+            value = .Some(std.num.parse_u64(k[0..n].clone()) ?? 0)
+            ordinal = tail != ""
+            digits = true
+        }
+    } else if upper {
+        let after_thing = out.len() > 0 && numbered_thing(out[out.len() - 1].key)
+        if k.len() > 1 || after_thing {
+            let raw: [u8] = text
+            if roman_value(raw[start..end]) is .Some(v) { value = .Some(v); digits = true }
+        }
+    }
+    // One hyphen or space and nothing else, so "twenty-one" and "twenty one" but not "twenty. One".
+    let joined = out.len() > 0 && start == last_end + 1 && (text.byte(last_end) == ' ' || text.byte(last_end) == '-')
+    if value is .None {
+        if number_word(k) is .Some(v) { value = .Some(v.0); ordinal = v.1 }
+    }
+    out.push(Raw { key: one_form(k), start: start.to_u32(), end: end.to_u32(), value, ordinal, digits, joined })
+}
+
+/// Reads a number that starts at `at` and says how many pieces it takes: "eighteen hundred and twelve",
+/// "nineteen oh five", "two hundred thousand", "twenty-first", "1,500".
+priv fn number_at(raws: Vec<Raw>, at: u64) -> Option<(u64, u64)> {
+    let .Some(first) = raws[at].value else { return .None }
+    if raws[at].ordinal { return .Some((first, 1)) }
+    let total: u64 = 0
+    let part = first
+    let n: u64 = 1
+    // Digits already say the whole value, and only take "hundred", "thousand" or "million" after them.
+    let digits = raws[at].digits
+    loop {
+        if at + n >= raws.len() || !raws[at + n].joined || part > 1_000_000_000 { break }
+        let next = raws[at + n]
+        if next.key == "hundred" && part > 0 && part < 100 { part = part * 100; n += 1; digits = false; continue }
+        if next.key == "thousand" && part > 0 && part < 1000 { total += part * 1000; part = 0; n += 1; digits = false; continue }
+        if next.key == "million" && part > 0 && part < 1000 && total == 0 { total = part * 1_000_000; part = 0; n += 1; digits = false; continue }
+        let skip: u64 = if next.key == "and" && at + n + 1 < raws.len() && raws[at + n + 1].joined && ((part > 0 && part % 100 == 0) || (part == 0 && total > 0)) { 1 } else { 0 }
+        let more = raws[at + n + skip]
+        if digits || more.digits { break }
+        let .Some(v) = more.value else {
+            // "nineteen oh five"
+            if (more.key == "oh" || more.key == "o") && part >= 10 && part <= 20 && at + n + 1 < raws.len() && raws[at + n + 1].joined {
+                if raws[at + n + 1].value is .Some(u) { if u > 0 && u < 10 { return .Some((part * 100 + u, n + 2)) } }
+            }
+            break
+        }
+        let fits = if part % 100 == 0 && (part > 0 || total > 0) { v < 100 } else { part % 10 == 0 && part % 100 >= 20 && v > 0 && v < 10 }
+        if fits {
+            part += v
+            n += 1 + skip
+        } else if n == 1 && skip == 0 && part >= 10 && part <= 20 && v >= 10 && v < 100 {
+            // A year: "eighteen twelve".
+            part = part * 100 + v
+            n += 1
+            if v % 10 != 0 || v < 20 || more.ordinal { return .Some((part, n)) }
+            continue
+        } else { break }
+        if more.ordinal { break }
+    }
+    .Some((total + part, n))
+}
+
+/// The words of a text. Numbers are put together only in English.
+pub fn words_of(text: str, english: bool) -> Vec<Word> {
+    let raws = cut(text)
+    let out = Vec.with_capacity<Word>(raws.len())
+    let i: u64 = 0
+    while i < raws.len() {
+        if english {
+            if number_at(raws, i) is .Some(found) {
+                let (value, count) = found
+                let key = "$value"
+                let hash = std.hash.fnv1a(key)
+                out.push(Word { key, hash, start: raws[i].start, end: raws[i + count - 1].end, number: true })
+                i += count
+                continue
+            }
+        }
+        out.push(Word { key: raws[i].key.clone(), hash: std.hash.fnv1a(raws[i].key), start: raws[i].start, end: raws[i].end, number: raws[i].digits })
+        i += 1
+    }
+    out
+}
+
+/// Words after which a full stop does not end a sentence.
+priv fn is_short_form(k: str) -> bool {
+    match k {
+        "mr" | "mrs" | "ms" | "dr" | "st" | "vs" | "capt" | "col" | "gen" | "rev" | "prof" | "lieut" | "esq" | "jr" | "sr" | "sergt" | "hon" | "messrs" | "mme" | "mlle" | "no" | "viz" | "ie" | "eg" | "mt" => true
+        _ => false
+    }
+}
+
+/// The sentences of a text, as bytes from and to. `breaks` are the places where a paragraph starts.
+pub fn sentences_of(text: str, breaks: Vec<u32>) -> Vec<(u32, u32)> {
+    let b: [u8] = text
+    let raws = cut(text)
+    let out: Vec<(u32, u32)> = []
+    let next_break: u64 = 0
+    let from: Option<u32> = .None
+    let last: u32 = 0
+    for i in 0..raws.len() {
+        let r = raws[i]
+        while next_break < breaks.len() && breaks[next_break] <= last && from is .Some { next_break += 1 }
+        if from is .Some(f) {
+            let new_block = next_break < breaks.len() && breaks[next_break] > last && breaks[next_break] <= r.start
+            let ended = false
+            let wide_stop = false
+            let k = last.to_u64()
+            while k < r.start.to_u64() {
+                if b[k] == '.' || b[k] == '!' || b[k] == '?' { ended = true }
+                // The ideographic full stop and the full-width marks.
+                if k + 2 < r.start.to_u64() && ((b[k] == 0xe3 && b[k + 1] == 0x80 && b[k + 2] == 0x82) || (b[k] == 0xef && b[k + 1] == 0xbc && (b[k + 2] == 0x81 || b[k + 2] == 0x9f))) { wide_stop = true }
+                k += 1
+            }
+            if ended {
+                let at = r.start.to_u64()
+                let small = b[at] >= 'a' && b[at] <= 'z'
+                let spaced = b[at - 1] >= 0x80 || std.bytes.is_space(b[at - 1]) || b[at - 1] == '"' || b[at - 1] == '\'' || b[at - 1] == '(' || b[at - 1] == '['
+                let before = raws[i - 1].key
+                let initial = before.len() == 1 && before != "i" && b[last.to_u64()] == '.'
+                if small || !spaced || ((is_short_form(before) || initial) && b[last.to_u64()] == '.') { ended = false }
+            }
+            if new_block || ended || wide_stop {
+                out.push((f, last))
+                from = .Some(r.start)
+            }
+        } else { from = .Some(r.start) }
+        last = r.end
+    }
+    if from is .Some(f) { out.push((f, last)) }
+    out
+}

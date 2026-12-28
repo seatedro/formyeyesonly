@@ -1,4 +1,4 @@
 Workspace {
-    members: ["core", "cabi", "tool"]
+    members: ["core", "sync", "cabi", "tool"]
     toolchain: "0.0.24"
 }
