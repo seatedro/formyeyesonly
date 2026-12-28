@@ -13,6 +13,7 @@ pub enum AnyElement<A> {
     TextInput(TextInput)
     Surface(Surface)
     Symbol(Symbol)
+    Plot(Plot)
 }
 
 pub trait IntoAnyElement<A> {
@@ -65,6 +66,7 @@ impl<A> IntoAnyElement<A> for Slider { fn into_any(move e: Slider) -> AnyElement
 impl<A> IntoAnyElement<A> for TextInput { fn into_any(move e: TextInput) -> AnyElement<A> { .TextInput(move e) } }
 impl<A> IntoAnyElement<A> for Surface { fn into_any(move e: Surface) -> AnyElement<A> { .Surface(e) } }
 impl<A> IntoAnyElement<A> for Symbol { fn into_any(move e: Symbol) -> AnyElement<A> { .Symbol(move e) } }
+impl<A> IntoAnyElement<A> for Plot { fn into_any(move e: Plot) -> AnyElement<A> { .Plot(move e) } }
 impl<A> IntoAnyElement<A> for TextElement { fn into_any(move e: TextElement) -> AnyElement<A> { .Text(move e) } }
 impl<A> IntoAnyElement<A> for AnyElement<A> { fn into_any(move e: AnyElement<A>) -> AnyElement<A> { e } }
 
@@ -308,3 +310,32 @@ pub struct Surface {
 }
 
 pub fn surface(slot: u32, width: f32, height: f32) -> Surface { Surface { slot, width, height } }
+
+priv struct PlotMark {
+    points: Vec<(f32, f32)>
+    color: quark.Color
+    /// How wide the line is, or 0 to fill down to the bottom of the plot.
+    width: f32
+}
+
+/// A box of lines and filled shapes, such as a histogram or a curve. The first one lies lowest, except that
+/// lines are always above fills. It draws up to 256 pieces of line and 64 of fill.
+pub struct Plot {
+    priv width: f32
+    priv height: f32
+    priv marks: Vec<PlotMark>
+}
+
+pub fn plot(width: f32, height: f32) -> Plot { Plot { width, height, marks: [] } }
+
+/// A line through `points`, which are measured from the plot's top left.
+pub fn Plot.line(move p: Plot, move points: Vec<(f32, f32)>, color: quark.Color, width: f32) -> Plot {
+    p.marks.push(PlotMark { points, color, width })
+    p
+}
+
+/// Fills from a line through `points`, given from left to right, down to the bottom of the plot.
+pub fn Plot.fill(move p: Plot, move points: Vec<(f32, f32)>, color: quark.Color) -> Plot {
+    p.marks.push(PlotMark { points, color, width: 0.0 })
+    p
+}

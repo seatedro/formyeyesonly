@@ -191,6 +191,16 @@ pub fn UiAdapter.offer<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.St
     true
 }
 
+/// Lets `work` do what the app's updates asked for, handing each answer to `update`. Returns false when it
+/// stopped with more to do, so that input isn't kept waiting.
+pub fn UiAdapter.work<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut a: UiAdapter<U, A>, mut scene: ui.Scene<A>, work: (mut U) -> Option<A>) -> bool {
+    for _ in 0..8 {
+        let .Some(action) = work(mut a.app) else { return true }
+        ui.dispatch(mut scene, mut a, action.clone())
+    }
+    false
+}
+
 /// Whether a text field uses this key itself.
 priv fn edits_text(key: ui.KeyIn, mods: ui.Mods) -> bool {
     if key is .Escape | .Enter { return false }
