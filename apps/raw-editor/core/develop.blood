@@ -13,6 +13,12 @@ pub struct Develop {
     highlights: f32
     shadows: f32
     saturation: f32
+    /// Where the finished picture lies on the photo, from `placement`.
+    place: [f32; 8]
+    /// The curve at 65 even places; it is a straight line when `curved` is 0.
+    curve: [f32; 65]
+    curved: u32
+    unused: [u32; 2]
 }
 
 pub const GREY: f32 = 0.18
@@ -27,12 +33,12 @@ priv fn pad_rows(m: [f64; 9], gain: f64) -> [f32; 12] {
     out
 }
 
-pub fn solve(edits: Edits, shot_temperature: f32, shot_tint: f32, output: u32) -> Develop {
+pub fn solve(edits: Edits, shot: Shot, output: u32) -> Develop {
     let e = clamp_edits(edits)
     let identity: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
     let balance = if e.custom_white_balance != 0 {
-        let from_t = limit(shot_temperature, 2000.0, 15000.0)
-        let from_tint = limit(shot_tint, -150.0, 150.0)
+        let from_t = limit(shot.temperature, 2000.0, 15000.0)
+        let from_tint = limit(shot.tint, -150.0, 150.0)
         white_balance(from_t.to_f64(), from_tint.to_f64(), e.temperature.to_f64(), e.tint.to_f64())
     } else { identity }
     Develop {
@@ -42,6 +48,10 @@ pub fn solve(edits: Edits, shot_temperature: f32, shot_tint: f32, output: u32) -
         highlights: e.highlights * 0.015,
         shadows: e.shadows * 0.015,
         saturation: 1.0 + e.saturation * 0.01,
+        place: placement(e, shot),
+        curve: curve_table(e),
+        curved: if e.curve_count > 0 { 1 } else { 0 },
+        unused: [0, 0],
     }
 }
 
@@ -78,9 +88,10 @@ pub fn develop_pixel(d: Develop, r: f32, g: f32, b: f32) -> [f32; 3] {
     let r2 = y + (r1 * gain - y) * d.saturation
     let g2 = y + (g1 * gain - y) * d.saturation
     let b2 = y + (b1 * gain - y) * d.saturation
-    [
-        encode(roll_off(row(d.output, 0, r2, g2, b2))),
-        encode(roll_off(row(d.output, 1, r2, g2, b2))),
-        encode(roll_off(row(d.output, 2, r2, g2, b2))),
-    ]
+    let out: [f32; 3] = [0.0; 3]
+    for i in 0u64..3 {
+        let x = encode(roll_off(row(d.output, i, r2, g2, b2)))
+        out[i] = if d.curved != 0 { curve_at(d.curve, x) } else { x }
+    }
+    out
 }

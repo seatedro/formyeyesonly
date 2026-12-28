@@ -1,0 +1,213 @@
+namespace rawcore
+
+priv fn made() -> Library {
+    let lib = no_library()
+    lib.folder = "/photos"
+    for i in 0u64..6 {
+        lib.photos.push(Photo { name: "p$i.NEF", state: no_state(), saved: no_state(), shot: .None, problem: .None, selected: false, kept_apart: false, stamp: 0 })
+    }
+    lib.set_filter(Filter {})
+    lib
+}
+
+test "RAW files are told from the rest by name" {
+    assert is_raw_name("DSC_1.NEF") && is_raw_name("a.b.cr3") && is_raw_name("x.DnG")
+    assert !is_raw_name("a.jpg") && !is_raw_name("nef") && !is_raw_name("._DSC_1.NEF") && !is_raw_name("a.NEF.edits.json")
+}
+
+test "a drag over many photos keeps their differences and is one step" {
+    let lib = made()
+    lib.photos[1].state.edits.exposure = 1.0
+    lib.select_only(0)
+    lib.select_to(2)
+    lib.hold(.Selected)
+    lib.drag_field(.Exposure, 0.3)
+    lib.drag_field(.Exposure, 0.5)
+    lib.settle()
+    assert lib.photos[0].state.edits.exposure == 0.5 && lib.photos[1].state.edits.exposure == 1.5 && lib.photos[3].state.edits.exposure == 0.0
+    lib.undo()
+    assert lib.photos[0].state.edits.exposure == 0.0 && lib.photos[1].state.edits.exposure == 1.0 && !lib.can_undo()
+    lib.redo()
+    assert lib.photos[2].state.edits.exposure == 0.5
+}
+
+test "letting go of a drag leaves no trace" {
+    let lib = made()
+    lib.hold(.Open)
+    lib.drag_field(.Temperature, 900.0)
+    lib.drag_field(.Tint, 5.0)
+    assert lib.photos[0].state.edits.temperature == 6400.0 && lib.photos[0].state.edits.tint == 5.0
+    lib.let_go()
+    assert lib.photos[0].state == no_state() && !lib.can_undo() && !lib.has_unsaved()
+}
+
+test "the filter hides photos and moves the selection off them" {
+    let lib = made()
+    lib.select_only(2)
+    lib.rate(.Open, 4)
+    lib.select_only(3)
+    lib.toggle_rejected(.Open)
+    lib.set_filter(Filter { stars: 3 })
+    assert lib.shown == [2] && lib.open == .Some(2)
+    lib.set_filter(Filter { flag: .Unrejected })
+    assert lib.shown.len() == 5 && !lib.shown.contains(3)
+    lib.set_filter(Filter { flag: .Rejected })
+    assert lib.shown == [3] && lib.open == .Some(3)
+}
+
+test "a photo rated out of the filter still has neighbours" {
+    let lib = made()
+    lib.set_filter(Filter { flag: .Unrejected })
+    lib.select_only(2)
+    lib.toggle_rejected(.Open)
+    assert lib.open == .Some(2) && lib.neighbour(1) == .Some(3) && lib.neighbour(-1) == .Some(1)
+    lib.step(100, false)
+    assert lib.open == .Some(5) && lib.neighbour(1) == .Some(5)
+}
+
+test "the same stars twice take them away" {
+    let lib = made()
+    lib.rate(.Open, 3)
+    assert lib.photos[0].state.rating == 3
+    lib.rate(.Open, 3)
+    assert lib.photos[0].state.rating == 0
+}
+
+test "undo goes back to the photo it changes" {
+    let lib = made()
+    lib.rate(.Open, 2)
+    lib.select_only(4)
+    lib.undo()
+    assert lib.open == .Some(0) && lib.photos[0].state.rating == 0
+}
+
+test "pasting sets the copied groups on the selection" {
+    let lib = made()
+    lib.photos[0].state.edits.exposure = 1.0
+    lib.photos[0].state.edits.saturation = 30.0
+    lib.photos[0].state.rating = 5
+    lib.copy_edits(GROUP_EXPOSURE)
+    lib.select_only(1)
+    lib.select_to(3)
+    lib.paste(.Selected)
+    for i in 1u64..4 { assert lib.photos[i].state.edits == Edits { exposure: 1.0, ..no_edits() } && lib.photos[i].state.rating == 0 }
+    lib.select_only(5)
+    lib.photos[4].state.edits.contrast = 12.0
+    lib.paste_previous()
+    assert lib.photos[5].state.edits.contrast == 12.0
+}
+
+test "selecting all twice leaves the open photo" {
+    let lib = made()
+    lib.select_all()
+    assert lib.selected_count() == 6
+    lib.select_all()
+    assert lib.selected_count() == 1 && lib.photos[0].selected
+}
+
+priv struct Folder { photos: str, apart: str }
+
+priv fn folder(dir: std.r#test.TempDir) -> Folder needs { std.sys.Fs } fails { std.sys.IoError } {
+    let photos = std.path.join(dir.path(), "photos")
+    let apart = std.path.join(dir.path(), "apart")
+    std.sys.Fs.make_dir_all(photos)?
+    for name in ["b.NEF", "A.nef", "c.JPG", "d.ARW"] { std.sys.write_text(std.path.join(photos, name), "raw $name")? }
+    Folder { photos, apart }
+}
+
+test "a folder opens in order, saves beside its photos and opens the same again" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("rawcore")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let f = folder(dir)?
+        let lib = open_folder(f.photos, f.apart)?
+        assert lib.photos.len() == 3 && lib.photos[0].name == "A.nef" && lib.photos[2].name == "d.ARW"
+        lib.rate(.Open, 5)
+        lib.select_all()
+        lib.hold(.Selected)
+        lib.drag_field(.Contrast, 15.0)
+        lib.save_some(100)
+        assert lib.has_unsaved()
+        lib.settle()
+        lib.save_some(2)
+        assert lib.has_unsaved()
+        lib.save_some(2)
+        assert !lib.has_unsaved() && lib.stuck_count() == 0
+        let again = open_folder(f.photos, f.apart)?
+        assert again.photos[0].state.rating == 5
+        for p in again.photos { assert p.state.edits.contrast == 15.0 }
+        assert std.sys.Fs.read_text(std.path.join(f.photos, "A.nef"))? == "raw A.nef"
+        assert std.sys.Fs.list(f.photos)?.len() == 7
+    }
+}
+
+test "a folder that can't be written keeps its sidecars in the app's folder until it can" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("rawcore")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let f = folder(dir)?
+        std.sys.Fs.make_dir_all(sidecar_path(std.path.join(f.photos, "b.NEF")))?
+        let lib = open_folder(f.photos, f.apart)?
+        assert lib.photos[1].problem == .Some(.Io)
+        // The folder standing where the sidecar goes makes every write fail.
+        lib.photos[1].problem = .None
+        lib.select_only(1)
+        lib.rate(.Open, 2)
+        lib.save_some(10)
+        assert lib.has_kept_apart() && lib.stuck_count() == 0
+        let again = open_folder(f.photos, f.apart)?
+        assert again.photos[1].state.rating == 2 && again.has_kept_apart()
+        std.sys.Fs.remove_tree(sidecar_path(std.path.join(f.photos, "b.NEF")))?
+        again.select_only(1)
+        again.rate(.Open, 3)
+        again.save_some(10)
+        assert !again.has_kept_apart()
+        assert open_folder(f.photos, f.apart)?.photos[1].state.rating == 3
+    }
+}
+
+test "photos with unreadable sidecars are left alone" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("rawcore")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let f = folder(dir)?
+        let path = sidecar_path(std.path.join(f.photos, "d.ARW"))
+        std.sys.write_text(path, "{\"version\": 99}")?
+        let lib = open_folder(f.photos, f.apart)?
+        assert lib.photos[2].problem == .Some(.Newer)
+        lib.select_all()
+        lib.rate(.Selected, 1)
+        lib.save_some(10)
+        assert lib.photos[2].state.rating == 0 && lib.photos[1].state.rating == 1
+        assert std.sys.Fs.read_text(path)? == "{\"version\": 99}"
+    }
+}
+
+test "exports never take a name that is in use" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("rawcore")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let f = folder(dir)?
+        std.sys.write_text(std.path.join(f.photos, "b.jpg"), "")?
+        std.sys.write_text(std.path.join(f.photos, "b.ARW"), "")?
+        let lib = open_folder(f.photos, "")?
+        let all: Vec<u32> = [0, 1, 2]
+        let paths = lib.export_paths(all, f.photos)
+        assert paths[0].ends_with("/A.jpg") && paths[1].ends_with("/b-2.jpg") && paths[2].ends_with("/b-3.jpg")
+    }
+}
+
+test "presets keep any name and only what they set" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("rawcore")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let f = folder(dir)?
+        let look = Preset { name: "Dusk / \"warm\" 夕", groups: GROUP_EXPOSURE | GROUP_CONTRAST, edits: Edits { exposure: -0.5, contrast: 8.0, ..no_edits() } }
+        save_preset(f.apart, look)?
+        std.sys.write_text(std.path.join(f.apart, "broken.preset.json"), "{")?
+        let back = load_presets(f.apart)
+        assert back.len() == 1 && back[0].name == look.name && back[0].groups == look.groups && back[0].edits == look.edits
+        delete_preset(f.apart, look.name)?
+        assert load_presets(f.apart).is_empty()
+    }
+}

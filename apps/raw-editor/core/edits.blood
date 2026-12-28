@@ -1,8 +1,15 @@
 /// The edits a photo can carry, and their limits.
 namespace rawcore
 
+/// The most points a curve holds.
+pub const CURVE_POINTS: u64 = 8
+
 /// Sliders run -100..100 except where noted. `temperature` and `tint` count only when
 /// `custom_white_balance` is 1; otherwise the camera's own white balance stands.
+///
+/// The photo is first turned `turns` quarter turns clockwise. The crop is then a frame on the turned
+/// photo: its middle and size as fractions of the turned width and height. `angle` turns the photo
+/// under that frame, in degrees, clockwise.
 @repr(C) @derive(Copy, Eq)
 pub struct Edits {
     /// Stops, -5..5.
@@ -16,12 +23,25 @@ pub struct Edits {
     /// Green to magenta, -150..150.
     tint: f32
     custom_white_balance: u32
+    /// How many curve points count: 0 for a straight line, otherwise 2 to 8, from left to right.
+    curve_count: u32
+    curve_x: [f32; 8]
+    curve_y: [f32; 8]
+    crop_x: f32
+    crop_y: f32
+    crop_width: f32
+    crop_height: f32
+    /// -45..45.
+    angle: f32
+    turns: u32
 }
 
 pub fn no_edits() -> Edits {
     Edits {
         exposure: 0.0, contrast: 0.0, highlights: 0.0, shadows: 0.0, saturation: 0.0,
         temperature: 0.0, tint: 0.0, custom_white_balance: 0,
+        curve_count: 0, curve_x: [0.0; 8], curve_y: [0.0; 8],
+        crop_x: 0.5, crop_y: 0.5, crop_width: 1.0, crop_height: 1.0, angle: 0.0, turns: 0,
     }
 }
 
@@ -32,6 +52,7 @@ priv fn limit(x: f32, lo: f32, hi: f32) -> f32 {
 
 pub fn clamp_edits(e: Edits) -> Edits {
     let custom = e.custom_white_balance != 0
+    let (count, xs, ys) = clean_curve(e.curve_count, e.curve_x, e.curve_y)
     Edits {
         exposure: limit(e.exposure, -5.0, 5.0),
         contrast: limit(e.contrast, -100.0, 100.0),
@@ -41,5 +62,139 @@ pub fn clamp_edits(e: Edits) -> Edits {
         temperature: if custom { limit(e.temperature, 2000.0, 15000.0) } else { 0.0 },
         tint: if custom { limit(e.tint, -150.0, 150.0) } else { 0.0 },
         custom_white_balance: if custom { 1 } else { 0 },
+        curve_count: count, curve_x: xs, curve_y: ys,
+        crop_x: limit(e.crop_x, 0.0, 1.0),
+        crop_y: limit(e.crop_y, 0.0, 1.0),
+        crop_width: limit(e.crop_width, MIN_CROP, 1.0),
+        crop_height: limit(e.crop_height, MIN_CROP, 1.0),
+        angle: limit(e.angle, -45.0, 45.0),
+        turns: e.turns % 4,
     }
 }
+
+/// The groups of edits that can be copied on their own, as bits.
+pub const GROUP_WHITE_BALANCE: u32 = 1
+pub const GROUP_EXPOSURE: u32 = 2
+/// Contrast and the curve.
+pub const GROUP_CONTRAST: u32 = 4
+/// Highlights and shadows.
+pub const GROUP_TONES: u32 = 8
+pub const GROUP_SATURATION: u32 = 16
+/// Crop, straightening and quarter turns.
+pub const GROUP_CROP: u32 = 32
+pub const GROUPS_LOOK: u32 = 31
+pub const GROUPS_ALL: u32 = 63
+
+/// `to` with the chosen groups taken from `from`.
+pub fn copy_groups(from: Edits, to: Edits, groups: u32) -> Edits {
+    let out = to
+    if groups & GROUP_WHITE_BALANCE != 0 {
+        out.temperature = from.temperature
+        out.tint = from.tint
+        out.custom_white_balance = from.custom_white_balance
+    }
+    if groups & GROUP_EXPOSURE != 0 { out.exposure = from.exposure }
+    if groups & GROUP_CONTRAST != 0 {
+        out.contrast = from.contrast
+        out.curve_count = from.curve_count
+        out.curve_x = from.curve_x
+        out.curve_y = from.curve_y
+    }
+    if groups & GROUP_TONES != 0 {
+        out.highlights = from.highlights
+        out.shadows = from.shadows
+    }
+    if groups & GROUP_SATURATION != 0 { out.saturation = from.saturation }
+    if groups & GROUP_CROP != 0 {
+        out.crop_x = from.crop_x
+        out.crop_y = from.crop_y
+        out.crop_width = from.crop_width
+        out.crop_height = from.crop_height
+        out.angle = from.angle
+        out.turns = from.turns
+    }
+    out
+}
+
+/// One number a slider or a key can change.
+@repr(u32) @derive(Copy, Eq, Show)
+pub enum Field { Exposure, Contrast, Highlights, Shadows, Temperature, Tint, Saturation, Angle }
+
+@derive(Copy)
+pub struct FieldRange {
+    pub least: f32
+    pub most: f32
+    /// How far one point of a key drag moves it.
+    pub per_point: f32
+}
+
+pub fn field_range(f: Field) -> FieldRange {
+    match f {
+        .Exposure => FieldRange { least: -5.0, most: 5.0, per_point: 0.01 }
+        .Temperature => FieldRange { least: 2000.0, most: 15000.0, per_point: 10.0 }
+        .Tint => FieldRange { least: -150.0, most: 150.0, per_point: 0.25 }
+        .Angle => FieldRange { least: -45.0, most: 45.0, per_point: 0.05 }
+        _ => FieldRange { least: -100.0, most: 100.0, per_point: 0.25 }
+    }
+}
+
+/// The value a control shows. Without a custom white balance that is the camera's.
+pub fn field_value(e: Edits, f: Field, shot: Shot) -> f32 {
+    match f {
+        .Exposure => e.exposure
+        .Contrast => e.contrast
+        .Highlights => e.highlights
+        .Shadows => e.shadows
+        .Saturation => e.saturation
+        .Temperature => if e.custom_white_balance != 0 { e.temperature } else { limit(shot.temperature, 2000.0, 15000.0) }
+        .Tint => if e.custom_white_balance != 0 { e.tint } else { limit(shot.tint, -150.0, 150.0) }
+        .Angle => e.angle
+    }
+}
+
+/// `e` with one value changed. Touching either half of the white balance fixes both.
+pub fn with_field(e: Edits, f: Field, value: f32, shot: Shot) -> Edits {
+    let r = field_range(f)
+    let v = limit(value, r.least, r.most)
+    let out = e
+    match f {
+        .Exposure => out.exposure = v
+        .Contrast => out.contrast = v
+        .Highlights => out.highlights = v
+        .Shadows => out.shadows = v
+        .Saturation => out.saturation = v
+        .Temperature => {
+            out.tint = field_value(e, .Tint, shot)
+            out.temperature = v
+            out.custom_white_balance = 1
+        }
+        .Tint => {
+            out.temperature = field_value(e, .Temperature, shot)
+            out.tint = v
+            out.custom_white_balance = 1
+        }
+        .Angle => return straighten(e, v, shot)
+    }
+    out
+}
+
+/// `e` with one control back where it started. White balance goes back as a pair.
+pub fn without_field(e: Edits, f: Field, shot: Shot) -> Edits {
+    match f {
+        .Temperature => copy_groups(no_edits(), e, GROUP_WHITE_BALANCE)
+        .Tint => copy_groups(no_edits(), e, GROUP_WHITE_BALANCE)
+        _ => with_field(e, f, 0.0, shot)
+    }
+}
+
+/// What the camera recorded: the size of the upright photo and its white balance.
+@repr(C) @derive(Copy, Eq)
+pub struct Shot {
+    pub width: u32
+    pub height: u32
+    pub temperature: f32
+    pub tint: f32
+}
+
+/// Stands in until the photo has been read.
+pub fn unknown_shot() -> Shot { Shot { width: 3, height: 2, temperature: 5500.0, tint: 0.0 } }

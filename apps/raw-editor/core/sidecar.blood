@@ -1,77 +1,160 @@
-/// Edits saved as JSON beside the photo. The photo itself is never opened for writing: every write
-/// goes to a path that ends in `SUFFIX`.
+/// What was done to a photo, saved as JSON beside it. The photo itself is never opened for writing:
+/// every write goes to a path that ends in `SUFFIX`.
 ///
 /// Version 1 holds an `edits` object of numbers. `temperature` and `tint` are present only for a
-/// custom white balance. Adding or changing a field needs a new `VERSION`, so that an older build
-/// refuses the file instead of dropping what it doesn't know.
+/// custom white balance. Version 2 adds, each only when it is used, `rating` and `rejected` beside
+/// `edits`, and `curve`, `crop`, `angle` and `turns` inside it. A file that needs none of them is still
+/// written as version 1, so an older build can read it. Adding or changing a field needs a new
+/// `VERSION`, so that an older build refuses the file instead of dropping what it doesn't know.
 namespace rawcore
 
-pub const VERSION: u64 = 1
+pub const VERSION: u64 = 2
 pub const SUFFIX: str = ".edits.json"
+
+/// Everything a sidecar holds.
+@repr(C) @derive(Copy, Eq)
+pub struct State {
+    pub edits: Edits
+    /// Stars, 0 to 5.
+    pub rating: u32
+    pub rejected: u32
+}
+
+pub fn no_state() -> State { State { edits: no_edits(), rating: 0, rejected: 0 } }
 
 @derive(Copy, Eq, std.Show)
 pub enum SidecarError { Missing, Malformed, Newer, NotASidecar, Io }
 
 pub fn sidecar_path(photo: str) -> str { "$photo${SUFFIX}" }
 
-pub fn encode_sidecar(edits: Edits) -> str {
-    let e = clamp_edits(edits)
-    let balance = if e.custom_white_balance != 0 {
-        ",\n    \"temperature\": ${e.temperature},\n    \"tint\": ${e.tint}"
-    } else { "" }
-    "{\n  \"version\": ${VERSION},\n  \"edits\": {\n    \"exposure\": ${e.exposure},\n    \"contrast\": ${e.contrast},\n    \"highlights\": ${e.highlights},\n    \"shadows\": ${e.shadows},\n    \"saturation\": ${e.saturation}$balance\n  }\n}\n"
+priv fn has_crop(e: Edits) -> bool { e.crop_x != 0.5 || e.crop_y != 0.5 || e.crop_width != 1.0 || e.crop_height != 1.0 }
+
+/// The edits as a JSON object, indented for a place `margin` deep.
+priv fn encode_edits(e: Edits, margin: str) -> str {
+    let out = "{\n$margin  \"exposure\": ${e.exposure},\n$margin  \"contrast\": ${e.contrast},\n$margin  \"highlights\": ${e.highlights},\n$margin  \"shadows\": ${e.shadows},\n$margin  \"saturation\": ${e.saturation}"
+    if e.custom_white_balance != 0 { out.push(",\n$margin  \"temperature\": ${e.temperature},\n$margin  \"tint\": ${e.tint}") }
+    if e.curve_count > 0 {
+        out.push(",\n$margin  \"curve\": [")
+        for i in 0..e.curve_count.to_u64() {
+            if i > 0 { out.push(", ") }
+            out.push("[${e.curve_x[i]}, ${e.curve_y[i]}]")
+        }
+        out.push("]")
+    }
+    if has_crop(e) { out.push(",\n$margin  \"crop\": {\"x\": ${e.crop_x}, \"y\": ${e.crop_y}, \"width\": ${e.crop_width}, \"height\": ${e.crop_height}}") }
+    if e.angle != 0.0 { out.push(",\n$margin  \"angle\": ${e.angle}") }
+    if e.turns != 0 { out.push(",\n$margin  \"turns\": ${e.turns}") }
+    out.push("\n$margin}")
+    out
 }
 
-priv fn number(edits: std.json.Value, name: str) -> Option<f32> fails { SidecarError } {
-    match edits.get_view(name) {
+pub fn encode_sidecar(state: State) -> str {
+    let e = clamp_edits(state.edits)
+    let second = state.rating > 0 || state.rejected != 0 || e.curve_count > 0 || has_crop(e) || e.angle != 0.0 || e.turns != 0
+    let version: u64 = if second { 2 } else { 1 }
+    let out = "{\n  \"version\": $version"
+    if state.rating > 0 { out.push(",\n  \"rating\": ${std.num.min(state.rating, 5)}") }
+    if state.rejected != 0 { out.push(",\n  \"rejected\": true") }
+    out.push(",\n  \"edits\": ${encode_edits(e, "  ")}\n}\n")
+    out
+}
+
+priv fn as_number(v: std.json.Value) -> f32 fails { SidecarError } {
+    let .Some(n) = v.as_f64() else { fail SidecarError.Malformed }
+    n.to_f32()
+}
+
+priv fn number(object: std.json.Value, name: str) -> Option<f32> fails { SidecarError } {
+    match object.get_view(name) {
         .None => .None,
-        .Some(v) => match v.as_f64() {
-            .Some(n) => .Some(n.to_f32()),
-            .None => fail SidecarError.Malformed,
-        },
+        .Some(v) => .Some(as_number(v)?),
     }
 }
 
-pub fn decode_sidecar(text: [u8]) -> Edits fails { SidecarError } {
-    let root = std.json.Value.parse_bytes(text) catch { std.json.Bad { .. } => fail SidecarError.Malformed }
-    let .Some(version_value) = root.get_view("version") else { fail SidecarError.Malformed }
-    let .Some(version) = version_value.as_u64() else { fail SidecarError.Malformed }
-    if version > VERSION { fail SidecarError.Newer }
-    if version == 0 { fail SidecarError.Malformed }
-    let .Some(edits) = root.get_view("edits") else { fail SidecarError.Malformed }
+priv fn whole(object: std.json.Value, name: str, most: u64) -> u32 fails { SidecarError } {
+    let .Some(v) = object.get_view(name) else { return 0 }
+    let .Some(n) = v.as_u64() else { fail SidecarError.Malformed }
+    if n > most { fail SidecarError.Malformed }
+    n.to_u32()
+}
+
+priv fn decode_edits(edits: std.json.Value) -> Edits fails { SidecarError } {
     if !edits.is_object() { fail SidecarError.Malformed }
     let temperature = number(edits, "temperature")?
     let tint = number(edits, "tint")?
     if temperature.is_some() != tint.is_some() { fail SidecarError.Malformed }
-    clamp_edits(Edits {
-        exposure: number(edits, "exposure")? ?? 0.0,
-        contrast: number(edits, "contrast")? ?? 0.0,
-        highlights: number(edits, "highlights")? ?? 0.0,
-        shadows: number(edits, "shadows")? ?? 0.0,
-        saturation: number(edits, "saturation")? ?? 0.0,
-        temperature: temperature ?? 0.0,
-        tint: tint ?? 0.0,
-        custom_white_balance: if temperature.is_some() { 1 } else { 0 },
-    })
+    let out = no_edits()
+    out.exposure = number(edits, "exposure")? ?? 0.0
+    out.contrast = number(edits, "contrast")? ?? 0.0
+    out.highlights = number(edits, "highlights")? ?? 0.0
+    out.shadows = number(edits, "shadows")? ?? 0.0
+    out.saturation = number(edits, "saturation")? ?? 0.0
+    out.temperature = temperature ?? 0.0
+    out.tint = tint ?? 0.0
+    out.custom_white_balance = if temperature.is_some() { 1 } else { 0 }
+    if edits.get_view("curve") is .Some(points) {
+        if !points.is_array() || points.len() < 2 || points.len() > CURVE_POINTS { fail SidecarError.Malformed }
+        out.curve_count = points.len().to_u32()
+        for i in 0..points.len() {
+            let .Some(point) = points.at_view(i) else { fail SidecarError.Malformed }
+            let .Some(x) = point.at_view(0) else { fail SidecarError.Malformed }
+            let .Some(y) = point.at_view(1) else { fail SidecarError.Malformed }
+            out.curve_x[i] = as_number(x)?
+            out.curve_y[i] = as_number(y)?
+        }
+    }
+    if edits.get_view("crop") is .Some(crop) {
+        if !crop.is_object() { fail SidecarError.Malformed }
+        out.crop_x = number(crop, "x")? ?? 0.5
+        out.crop_y = number(crop, "y")? ?? 0.5
+        out.crop_width = number(crop, "width")? ?? 1.0
+        out.crop_height = number(crop, "height")? ?? 1.0
+    }
+    out.angle = number(edits, "angle")? ?? 0.0
+    out.turns = whole(edits, "turns", 3)?
+    clamp_edits(out)
 }
 
-pub fn load_sidecar(path: str) -> Edits needs { std.sys.Fs } fails { SidecarError } {
-    if !path.ends_with(SUFFIX) { fail SidecarError.NotASidecar }
-    let bytes = std.sys.Fs.read(path) catch {
+/// The JSON object in `text`, once its version is one this build knows.
+priv fn versioned(text: [u8], newest: u64) -> std.json.Value fails { SidecarError } {
+    let root = std.json.Value.parse_bytes(text) catch { std.json.Bad { .. } => fail SidecarError.Malformed }
+    let .Some(version_value) = root.get_view("version") else { fail SidecarError.Malformed }
+    let .Some(version) = version_value.as_u64() else { fail SidecarError.Malformed }
+    if version > newest { fail SidecarError.Newer }
+    if version == 0 { fail SidecarError.Malformed }
+    root
+}
+
+pub fn decode_sidecar(text: [u8]) -> State fails { SidecarError } {
+    let root = versioned(text, VERSION)?
+    let .Some(edits) = root.get_view("edits") else { fail SidecarError.Malformed }
+    let rejected = if root.get_view("rejected") is .Some(v) {
+        let .Some(yes) = v.as_bool() else { fail SidecarError.Malformed }
+        yes
+    } else { false }
+    State { edits: decode_edits(edits)?, rating: whole(root, "rating", 5)?, rejected: if rejected { 1 } else { 0 } }
+}
+
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { SidecarError } {
+    std.sys.Fs.read(path) catch {
         std.sys.IoError { kind, .. } => {
             if kind is .NotFound { fail SidecarError.Missing }
             fail SidecarError.Io
         },
     }
-    decode_sidecar(bytes)?
+}
+
+pub fn load_sidecar(path: str) -> State needs { std.sys.Fs } fails { SidecarError } {
+    if !path.ends_with(SUFFIX) { fail SidecarError.NotASidecar }
+    decode_sidecar(read_file(path)?)?
 }
 
 /// Replaces the sidecar in one step. A sidecar this build can't read is left as it is.
-pub fn save_sidecar(path: str, edits: Edits) needs { std.sys.Fs } fails { SidecarError } {
+pub fn save_sidecar(path: str, state: State) needs { std.sys.Fs } fails { SidecarError } {
     let _ = load_sidecar(path) catch {
-        SidecarError.Missing => no_edits(),
+        SidecarError.Missing => no_state(),
         other => fail other,
     }
-    let text = encode_sidecar(edits)
+    let text = encode_sidecar(state)
     std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail SidecarError.Io }
 }
