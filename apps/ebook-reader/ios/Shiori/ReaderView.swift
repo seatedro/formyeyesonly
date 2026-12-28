@@ -54,16 +54,14 @@ struct ReaderView: View {
     private func open() {
         guard model == nil, failure == nil else { return }
         do {
-            model = try ReaderModel(item: item, settings: settings.reader)
+            let opened = try ReaderModel(item: item, settings: settings.reader)
+            opened.onSave = { [library, item] progress in library.update(item.id) { $0.progress = progress } }
+            model = opened
             library.update(item.id) { $0.opened = .now }
         } catch { failure = error.localizedDescription }
     }
 
-    private func leave() {
-        guard let model else { return }
-        model.write()
-        library.update(item.id) { $0.progress = model.progress }
-    }
+    private func leave() { model?.write() }
 
     private func toggle() {
         withAnimation(.smooth(duration: 0.25)) {
@@ -201,7 +199,7 @@ private struct ContentsView: View {
                         tab("Contents", on: !showsNotes) { showsNotes = false }
                         tab("Highlights", on: showsNotes) { showsNotes = true }
                     }
-                    .padding(.horizontal, 28).padding(.bottom, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 28).padding(.bottom, 12)
                 }
                 if showsNotes, !notes.isEmpty {
                     NotesList(model: model, notes: notes) { onOpen(); dismiss() }

@@ -89,6 +89,8 @@ final class ReaderModel {
 
     /// Stays where the reader put it, whatever the settings do to the pages.
     @ObservationIgnored private(set) var place: Place
+    /// Told how far the reader is whenever that is saved.
+    @ObservationIgnored var onSave: (Double) -> Void = { _ in }
     @ObservationIgnored weak var pager: PagerView?
     @ObservationIgnored let typesetter: Typesetter
     @ObservationIgnored private var settings: ReaderSettings
@@ -98,6 +100,8 @@ final class ReaderModel {
     @ObservationIgnored private var request = Request()
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored private var mayWrite = true
+    /// For each section, its length and where the entries of the contents start in it.
+    @ObservationIgnored private var sections: [Int: (length: Int, starts: [(title: String, offset: Int)])] = [:]
 
     /// The newest thing asked of the typesetter, so that it can skip older ones.
     private final class Request: @unchecked Sendable {
@@ -179,6 +183,8 @@ final class ReaderModel {
     private func show(fade: Bool = false) {
         guard size.width > 0 else { return }
         var s = settings
+        // Lines of only a few words would be torn apart to fill the width.
+        if (size.width - s.marginLeft - s.marginRight - insets.left - insets.right) / (s.fontSize * 0.45) < 30 { s.align = "start" }
         s.marginTop += insets.top
         s.marginBottom += insets.bottom
         s.marginLeft += insets.left
@@ -237,14 +243,25 @@ final class ReaderModel {
     var chapterTitle: String { currentEntry.map { book.info.contents[$0].title } ?? item.title }
 
     func title(at progress: Double) -> String {
-        let section = book.place(at: progress).section
-        return book.info.contents.last { $0.section >= 0 && $0.section <= section }?.title ?? item.title
+        let place = book.place(at: progress)
+        return title(section: place.section) { Int(Double($0) * place.part) }
+    }
+
+    func chapterTitle(of highlight: Highlight) -> String { title(section: highlight.anchor.section) { _ in highlight.anchor.start } }
+
+    /// The entry of the contents that a place falls under. `offset` is given the length of the section.
+    private func title(section: Int, offset: (Int) -> Int) -> String {
+        if sections[section] == nil {
+            let chapter = try? book.chapter(section)
+            let starts = book.info.contents.filter { $0.section == section }.map { ($0.title, $0.fragment.isEmpty ? 0 : chapter?.offset(ofID: $0.fragment) ?? 0) }
+            sections[section] = (chapter?.length ?? 0, starts)
+        }
+        let known = sections[section]!, at = offset(known.length)
+        return known.starts.last { $0.offset <= at }?.title ?? book.info.contents.last { $0.section >= 0 && $0.section < section }?.title ?? item.title
     }
 
     /// Highlights in the order of the book.
     var notes: [Highlight] { marks.highlights.filter { !$0.deleted }.sorted { ($0.anchor.section, $0.anchor.start) < ($1.anchor.section, $1.anchor.start) } }
-
-    func chapterTitle(of highlight: Highlight) -> String { book.info.contents.last { $0.section >= 0 && $0.section <= highlight.anchor.section }?.title ?? "" }
 
     // Links
 
@@ -307,7 +324,9 @@ final class ReaderModel {
     }
 
     func write() {
-        guard mayWrite, let page else { return }
+        guard let page else { return }
+        onSave(progress)
+        guard mayWrite else { return }
         if let anchor = page.chapter.anchor(place.offset..<place.offset) {
             marks.position = Position(anchor: anchor, progress: progress, updated: milliseconds(), device: "iPhone")
         }
