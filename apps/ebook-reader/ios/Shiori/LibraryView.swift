@@ -104,7 +104,10 @@ private struct CurrentBook: View {
 /// The colours of the current book's cover, spread softly behind it.
 private struct Glow: View {
     var item: LibraryItem
-    @State private var image: UIImage?
+    /// With the book it belongs to, so that one book never shows another's.
+    @State private var loaded: (id: String, image: UIImage?)?
+
+    private var image: UIImage? { loaded?.id == item.id ? loaded?.image : nil }
 
     var body: some View {
         Color.clear.frame(height: 620).overlay {
@@ -116,10 +119,11 @@ private struct Glow: View {
         .offset(y: -120)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .task {
+        .task(id: item.id) {
             guard item.hasCover else { return }
+            let id = item.id
             let small = await UIImage(contentsOfFile: item.cover.path)?.byPreparingThumbnail(ofSize: CGSize(width: 60, height: 90))
-            withAnimation(.easeOut(duration: 0.4)) { image = small }
+            if !Task.isCancelled { withAnimation(.easeOut(duration: 0.4)) { loaded = (id, small) } }
         }
     }
 }
@@ -160,7 +164,10 @@ struct ProgressLine: View {
 
 struct Cover: View {
     var item: LibraryItem
-    @State private var image: UIImage?
+    /// With the book it belongs to, so that one book never shows another's.
+    @State private var loaded: (id: String, image: UIImage?)?
+
+    private var image: UIImage? { loaded?.id == item.id ? loaded?.image : nil }
 
     var body: some View {
         Group {
@@ -177,7 +184,8 @@ struct Cover: View {
         .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
         .task(id: item.id) {
             guard item.hasCover, image == nil else { return }
-            image = await UIImage(contentsOfFile: item.cover.path)?.byPreparingForDisplay()
+            let id = item.id, ready = await UIImage(contentsOfFile: item.cover.path)?.byPreparingForDisplay()
+            if !Task.isCancelled { loaded = (id, ready) }
         }
         .accessibilityHidden(true)
     }
