@@ -30,6 +30,10 @@ struct Series: Identifiable {
     }
 }
 
+extension LibraryItem {
+    var numberedTitle: String { number.map { "\(numeral($0)). \(shortTitle)" } ?? shortTitle }
+}
+
 func numeral(_ n: Double) -> String { n.formatted(.number.precision(.fractionLength(0...2))) }
 
 /// What stands on the library's shelf.
@@ -43,14 +47,14 @@ enum Shelf: Identifiable {
         }
     }
 
-    /// Everything but the book on top. Two or more books of a series stand together, where the latest of them would.
-    static func arranged(_ items: [LibraryItem]) -> [Shelf] {
+    /// Everything but the book on top, if there is one. Two or more books of a series stand together, where the latest of them would.
+    static func arranged(_ items: [LibraryItem], without top: String?) -> [Shelf] {
         let groups = Dictionary(grouping: items.filter { $0.series != nil }) { Series.key($0.series!) }
         var done = Set<String>(), out: [Shelf] = []
-        for (i, item) in items.enumerated() {
+        for item in items {
             if let name = item.series, let books = groups[Series.key(name)], books.count > 1 {
                 if done.insert(Series.key(name)).inserted { out.append(.series(Series(name: name, books: books))) }
-            } else if i > 0 {
+            } else if item.id != top {
                 out.append(.book(item))
             }
         }
@@ -95,7 +99,9 @@ struct SeriesView: View {
     let name: String
     var onRead: (LibraryItem) -> Void
     @Environment(Library.self) private var library
+    @Environment(Bookshelves.self) private var shelves
     @State private var detailing: LibraryItem?
+    @State private var removing: LibraryItem?
 
     var body: some View {
         let books = library.items.filter { $0.series.map(Series.key) == Series.key(name) }
@@ -114,6 +120,8 @@ struct SeriesView: View {
                                     .buttonStyle(Pressed())
                                     .accessibilityLabel("Details of \(item.shortTitle)")
                             }
+                            .contentShape(.rect)
+                            .contextMenu { menu(item) }
                         }
                     }
                     .padding(.top, 32)
@@ -125,6 +133,18 @@ struct SeriesView: View {
         .presentationBackground(Color("Shelf"))
         .presentationDragIndicator(.visible)
         .sheet(item: $detailing) { DetailsView(id: $0.id) }
+        .confirmationDialog("Remove this book?", isPresented: Binding { removing != nil } set: { if !$0 { removing = nil } }, titleVisibility: .visible, presenting: removing) { item in
+            Button("Remove Book", role: .destructive) {
+                library.remove(item)
+                shelves.forget(item.id)
+            }
+        } message: { Text("“\($0.title)”, your place and your highlights will be deleted from this iPhone.") }
+    }
+
+    @ViewBuilder private func menu(_ item: LibraryItem) -> some View {
+        Button("Details", systemImage: "info.circle") { detailing = item }
+        ShelfMenu(books: [item.id])
+        Button("Remove", systemImage: "trash", role: .destructive) { removing = item }
     }
 
     private func row(_ item: LibraryItem, note: String?, strong: Bool) -> some View {

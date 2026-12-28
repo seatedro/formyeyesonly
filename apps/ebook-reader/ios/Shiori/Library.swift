@@ -24,7 +24,7 @@ struct LibraryItem: Codable, Identifiable, Hashable {
 
     /// Without a subtitle, which many files put into the title.
     var shortTitle: String {
-        if let shown { return shown.title }
+        let title = shown?.title ?? self.title
         for mark in [" / ", "; ", ": ", " (", " — "] {
             if let cut = title.range(of: mark), title.distance(from: title.startIndex, to: cut.lowerBound) >= 4 { return String(title[..<cut.lowerBound]) }
         }
