@@ -1,6 +1,6 @@
 # Shiori for iPhone
 
-An EPUB reader in SwiftUI on the shared engine. 栞 (shiori) is a bookmark. It needs iOS 18, and no network.
+An EPUB reader in SwiftUI on the shared engine. 栞 (shiori) is a bookmark. It needs iOS 18. Reading needs no network.
 
 ```sh
 ios/install.sh          # build, sign and install on the iPhone, from a Mac
@@ -20,6 +20,8 @@ xcodebuild -project ios/Shiori.xcodeproj -scheme Shiori -sdk iphonesimulator -de
 - `ReaderModel.swift` lays out and draws pages as pictures on one queue. While a control moves it lays out only the section being read, and skips every request but the newest. The sections beside it follow when their pages are needed.
 - `PagerView.swift` turns pages and handles taps, selecting and its menu.
 - A book lives in `Application Support/Books/<hash>/`: `book.epub`, `cover.jpg`, `item.json` for the shelf, and `marks.json` in the engine's own format (`core/marks.blood`).
+- `Details.swift` asks Open Library about each book once, by ISBN or by title and author. It accepts only the same title by the same author. What it finds is kept in `item.json` and `cover-found.jpg` beside the book's own details, which stay as they were.
+- `SeriesView.swift` gathers two or more books of a series, named by the file or by Open Library.
 - Books that Apple Books keeps as folders are packed into one file (`Packing.swift`).
 
 ## Known limits
