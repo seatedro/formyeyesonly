@@ -2,7 +2,7 @@ namespace rawcore
 
 priv fn near(a: f64, b: f64, tolerance: f64) -> bool { (a - b) < tolerance && (b - a) < tolerance }
 
-priv fn plain(edits: Edits) -> Develop { solve(edits, 5500.0, 0.0, OUTPUT_SRGB) }
+priv fn plain(edits: Edits) -> Develop { solve(edits, unknown_shot(), OUTPUT_SRGB) }
 
 test "one stop doubles linear light" {
     let one = plain(Edits { exposure: 1.0, ..no_edits() })

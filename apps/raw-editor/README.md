@@ -1,13 +1,14 @@
-# RAW editor engine
+# RAW editor
 
-One RAW photo engine for Mac and iPhone, with a thin test app for each. The name and the test apps are
-placeholders.
+A RAW photo editor for Mac and iPhone. It opens folders as they are, with no import and no catalogue,
+and saves what you do beside each photo. The name is a placeholder.
 
 ```text
-core/      Blood: edit maths, white balance, sidecars, and a CPU copy of the shader for tests
-engine/    Objective-C and Metal: decoding, drawing, histogram, JPEG export. C API in include/raw_engine.h
-shells/    SwiftUI test apps for Mac and iPhone
-tests/     engine tests for both platforms, and a slider test for the iPhone app
+core/      Blood: everything both apps decide the same way. The open folder, selection, filters,
+           ratings, edits, crop, curve, undo, presets, sidecars, and a CPU copy of the shader for tests
+engine/    Objective-C and Metal. raw_engine.h decodes, draws and exports one photo;
+           photo_store.h loads a folder's photos in the background and keeps the near ones ready
+tests/     engine tests for both platforms
 bench/     timings without a window
 ```
 
@@ -15,19 +16,37 @@ bench/     timings without a window
 
 1. Core Image decodes the RAW file to half-float linear Rec. 2020 with Apple's tone curve off. Light
    above white is kept, so lowering exposure brings it back.
-2. The decode is kept as a texture of up to 2560 pixels. Moving a slider only reruns one Metal shader.
-3. Export decodes again at full size, in tiles, and writes an sRGB JPEG.
-4. Edits are saved as versioned JSON beside the photo: `photo.NEF.edits.json`. A sidecar that is
-   damaged or from a newer version is never overwritten, and the RAW file is never written to.
+2. `core` turns a photo's edits into one block of numbers, and a single Metal shader develops the
+   decode with it. Moving a slider only reruns that shader.
+3. The store shows the first version of a photo it has: the camera's small JPEG, then a 512 pixel
+   decode, then one for the window, then the whole photo when zoomed in. The open photo's neighbours are
+   decoded ahead.
+4. An export decodes again at the size asked for, in tiles, and writes an sRGB JPEG. It never replaces a
+   file.
 
-The caller supplies the Metal device, texture and command buffer. To show the result in Blood's
-`pkg/ui` without a copy, use its device, a `BGRA8Unorm_sRGB` texture with shader read usage and
-`RE_OUTPUT_SRGB`, and hand the texture over once the command buffer has completed. A texture without
-`_sRGB` is accepted there but shows the wrong colours.
+Small decodes are kept on disk between launches, in the app's cache folder. Deleting them is harmless.
+
+## Sidecars
+
+What you do to `photo.NEF` is saved as JSON in `photo.NEF.edits.json`. The RAW file is never written to.
+
+- **Version 1** holds the sliders. **Version 2** adds the rating, the reject flag, the curve, the crop,
+  straightening and quarter turns, each only when used. A photo that uses none of them is still saved as
+  version 1.
+- A sidecar that is damaged or from a newer version is never overwritten, and its photo can't be changed.
+- When a photo's folder can't be written, as on a locked card, its sidecar goes to the app's own folder.
+  The next change that can be saved beside the photo moves it there.
+
+## Drawing into another renderer
+
+The caller supplies the Metal device, texture and command buffer. To show the result in Blood's `pkg/ui`
+without a copy, use its device and a `BGRA8Unorm_sRGB` texture with shader read usage, solve for sRGB,
+and hand the texture over once the command buffer has completed. A texture without `_sRGB` is accepted
+there but shows the wrong colours.
 
 ## Build and test
 
-Needs Xcode, XcodeGen and Blood 0.0.24 in `~/.blood`.
+Needs Xcode, XcodeGen and Blood 0.0.24 in `~/.blood`. None of this opens a window.
 
 ```sh
 ./scripts/fetch-samples.sh          # CC0 photos from raw.pixls.us, about 250 MB, not in git
@@ -37,10 +56,3 @@ xcodebuild test -project RawEditor.xcodeproj -scheme MacTests -destination 'plat
 xcodebuild test -project RawEditor.xcodeproj -scheme PhoneTests -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
 ./scripts/bench.sh                  # timings, and before and after JPEGs in build/exports
 ```
-
-These open no window on the Mac. The `MacShell` app does. `PhoneUITests` needs `sony-a7iii.arw` in the
-iPhone app's Documents folder and is skipped without it.
-
-Both apps accept `-open PATH`, and `-sweep N` to move exposure N times and write the time from each
-change to the screen to `raw-editor-timing.txt` in the temporary folder. macOS reports no times for a
-covered window.

@@ -1,15 +1,15 @@
-// The Apple half of the engine: Core Image decodes, Metal develops, Image I/O writes the JPEG. The
-// numbers it feeds the GPU, and the sidecars, come from the Blood library in core/.
+// The Apple half of the engine: Core Image decodes, Metal develops, Image I/O writes the JPEG.
 #import <CoreImage/CoreImage.h>
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
 #import <Metal/Metal.h>
+#include <stdio.h>
 #include <sys/stat.h>
 
-#include "raw_engine.h"
-#include "rawcore.h"
+#include "engine_private.h"
 
-_Static_assert(sizeof(re_edits) == sizeof(rawcore_Edits), "re_edits must match rawcore_Edits");
+_Static_assert(sizeof(re_develop) == 416, "re_develop must match the shader's Develop");
+_Static_assert(sizeof(re_frame) == 40, "re_frame must match the shader's Frame");
 
 static const char shader_source[] = {
 #embed "develop.metal"
@@ -21,35 +21,13 @@ static const MTLPixelFormat scene_format = MTLPixelFormatRGBA16Float;
 // limit (the iPhone simulator's is 8192).
 static const NSUInteger tile_edge = 4096;
 
-@interface REEngine : NSObject {
-  @public
-    id<MTLDevice> device;
-    id<MTLCommandQueue> queue;
-    id<MTLLibrary> library;
-    id<MTLComputePipelineState> histogram;
-    id<MTLRenderPipelineState> exact;
-    NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *fitted;
-    CIContext *decoder;
-    CGColorSpaceRef working;
-}
-@end
-
 @implementation REEngine
 - (void)dealloc {
     CGColorSpaceRelease(working);
 }
 @end
 
-@interface REPhoto : NSObject {
-  @public
-    REEngine *engine;
-    NSURL *url;
-    id<MTLTexture> preview;
-    re_photo_info info;
-}
-@end
-
-@implementation REPhoto
+@implementation REImage
 @end
 
 static id<MTLRenderPipelineState> make_pipeline(REEngine *e, NSString *fragment, MTLPixelFormat format) {
@@ -73,7 +51,7 @@ re_engine *re_engine_create(void *mtl_device) {
         }
         e->histogram = [e->device newComputePipelineStateWithFunction:[e->library newFunctionWithName:@"histogram"] error:nil];
         e->exact = make_pipeline(e, @"develop_exact", MTLPixelFormatRGBA8Unorm);
-        e->fitted = [NSMutableDictionary new];
+        e->pipelines = [NSMutableDictionary new];
         e->working = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearITUR_2020);
         e->decoder = [CIContext contextWithMTLCommandQueue:e->queue options:@{
             kCIContextWorkingColorSpace : (__bridge id)e->working,
@@ -132,51 +110,74 @@ static id<MTLTexture> make_texture(REEngine *e, MTLPixelFormat format, NSUIntege
     return [e->device newTextureWithDescriptor:d];
 }
 
-re_status re_photo_open(re_engine *engine, const char *path, uint32_t preview_edge, re_photo **out) {
+// The shot, and how much of its size the decode must have for a long edge of `edge` pixels.
+static re_status read_raw(CIRAWFilter *raw, re_shot *shot) {
+    CGRect full = raw.outputImage.extent;
+    if (!raw || CGRectIsEmpty(full) || CGRectIsInfinite(full)) return RE_UNSUPPORTED_PHOTO;
+    *shot = (re_shot){(uint32_t)full.size.width, (uint32_t)full.size.height, raw.neutralTemperature, raw.neutralTint};
+    return RE_OK;
+}
+
+static NSURL *readable(const char *path) {
+    NSURL *url = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
+    return [NSFileManager.defaultManager isReadableFileAtPath:url.path] ? url : nil;
+}
+
+re_status re_read_shot(const char *path, re_shot *shot) {
     @autoreleasepool {
-        *out = NULL;
-        REEngine *e = (__bridge REEngine *)engine;
-        NSURL *url = [NSURL fileURLWithPath:@(path)];
-        if (![NSFileManager.defaultManager isReadableFileAtPath:url.path]) return RE_FILE_ERROR;
-        CIRAWFilter *raw = open_raw(url);
-        CGRect full = raw.outputImage.extent;
-        if (!raw || CGRectIsEmpty(full) || CGRectIsInfinite(full)) return RE_UNSUPPORTED_PHOTO;
-        REPhoto *photo = [REPhoto new];
-        photo->engine = e;
-        photo->url = url;
-        photo->info.width = (uint32_t)full.size.width;
-        photo->info.height = (uint32_t)full.size.height;
-        photo->info.shot_temperature = raw.neutralTemperature;
-        photo->info.shot_tint = raw.neutralTint;
-        raw.scaleFactor = (float)MIN(1.0, preview_edge / MAX(full.size.width, full.size.height));
-        CIImage *image = raw.outputImage;
-        CGSize size = image.extent.size;
-        size = CGSizeMake(floor(size.width), floor(size.height));
-        photo->info.preview_width = (uint32_t)size.width;
-        photo->info.preview_height = (uint32_t)size.height;
-        photo->preview = make_texture(e, scene_format, (NSUInteger)size.width, (NSUInteger)size.height, YES, MTLStorageModePrivate);
-        if (!photo->preview) return RE_GPU_ERROR;
-        CGRect area = CGRectMake(0, 0, size.width, size.height);
-        if (!decode(e, image, area, photo->preview, YES)) return RE_GPU_ERROR;
-        *out = (re_photo *)CFBridgingRetain(photo);
-        return RE_OK;
+        NSURL *url = readable(path);
+        return url ? read_raw(open_raw(url), shot) : RE_FILE_ERROR;
     }
 }
 
-void re_photo_close(re_photo *photo) {
-    if (photo) CFRelease(photo);
+CIImage *re_scaled_raw(const char *path, uint32_t edge, re_shot *shot, re_status *status) {
+    NSURL *url = readable(path);
+    *status = RE_FILE_ERROR;
+    if (!url) return nil;
+    CIRAWFilter *raw = open_raw(url);
+    *status = read_raw(raw, shot);
+    if (*status != RE_OK) return nil;
+    raw.scaleFactor = (float)MIN(1.0, (double)edge / MAX(shot->width, shot->height));
+    return raw.outputImage;
 }
 
-re_photo_info re_photo_get_info(const re_photo *photo) {
-    return ((__bridge REPhoto *)photo)->info;
+REImage *re_make_image(REEngine *e, id<MTLTexture> texture, re_shot shot, BOOL camera) {
+    REImage *image = [REImage new];
+    image->engine = e;
+    image->texture = texture;
+    image->shot = shot;
+    image->camera = camera;
+    return image;
 }
 
-static rawcore_Develop solve(REPhoto *photo, const re_edits *edits, re_output output) {
-    rawcore_Edits e;
-    memcpy(&e, edits, sizeof e);
-    rawcore_Develop develop;
-    rawcore_solve(&e, photo->info.shot_temperature, photo->info.shot_tint, (uint32_t)output, &develop);
-    return develop;
+REImage *re_load_image(REEngine *e, const char *path, uint32_t edge, re_status *status) {
+    re_shot shot;
+    CIImage *image = re_scaled_raw(path, edge, &shot, status);
+    if (!image) return nil;
+    CGRect area = CGRectMake(0, 0, floor(image.extent.size.width), floor(image.extent.size.height));
+    id<MTLTexture> texture = make_texture(e, scene_format, (NSUInteger)area.size.width, (NSUInteger)area.size.height, YES, MTLStorageModePrivate);
+    if (!texture || !decode(e, image, area, texture, YES)) {
+        *status = RE_GPU_ERROR;
+        return nil;
+    }
+    return re_make_image(e, texture, shot, NO);
+}
+
+re_status re_image_open(re_engine *engine, const char *path, uint32_t edge, re_image **out) {
+    @autoreleasepool {
+        re_status status;
+        REImage *image = re_load_image((__bridge REEngine *)engine, path, edge, &status);
+        *out = image ? (re_image *)CFBridgingRetain(image) : NULL;
+        return status;
+    }
+}
+
+void re_image_close(re_image *image) {
+    if (image) CFRelease(image);
+}
+
+re_shot re_image_shot(const re_image *image) {
+    return ((__bridge REImage *)image)->shot;
 }
 
 // The shader writes encoded values, which an sRGB format would encode a second time.
@@ -186,67 +187,73 @@ static id<MTLTexture> without_encoding(id<MTLTexture> target) {
     return target;
 }
 
-re_status re_photo_render(re_photo *handle, const re_edits *edits, re_output output,
-                          void *mtl_command_buffer, void *mtl_texture,
-                          re_histogram_ready histogram_ready, void *context) {
-    @autoreleasepool {
-        REPhoto *photo = (__bridge REPhoto *)handle;
-        REEngine *e = photo->engine;
-        id<MTLCommandBuffer> commands = (__bridge id<MTLCommandBuffer>)mtl_command_buffer;
-        id<MTLTexture> target = without_encoding((__bridge id<MTLTexture>)mtl_texture);
-        if (!target) return RE_GPU_ERROR;
-        rawcore_Develop develop = solve(photo, edits, output);
-
-        id<MTLRenderPipelineState> pipeline;
-        @synchronized(e->fitted) {
-            pipeline = e->fitted[@(target.pixelFormat)];
-            if (!pipeline) {
-                pipeline = make_pipeline(e, @"develop_fragment", target.pixelFormat);
-                if (!pipeline) return RE_GPU_ERROR;
-                e->fitted[@(target.pixelFormat)] = pipeline;
-            }
+static id<MTLRenderPipelineState> pipeline_for(REEngine *e, BOOL camera, MTLPixelFormat format) {
+    NSNumber *key = @(format * 2 + (camera ? 1 : 0));
+    @synchronized(e->pipelines) {
+        id<MTLRenderPipelineState> found = e->pipelines[key];
+        if (!found) {
+            found = make_pipeline(e, camera ? @"camera_fragment" : @"develop_fragment", format);
+            if (found) e->pipelines[key] = found;
         }
-
-        MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor new];
-        pass.colorAttachments[0].texture = target;
-        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
-        double scale = MIN((double)target.width / photo->preview.width, (double)target.height / photo->preview.height);
-        double width = photo->preview.width * scale, height = photo->preview.height * scale;
-        id<MTLRenderCommandEncoder> draw = [commands renderCommandEncoderWithDescriptor:pass];
-        [draw setViewport:(MTLViewport){(target.width - width) / 2, (target.height - height) / 2, width, height, 0, 1}];
-        [draw setRenderPipelineState:pipeline];
-        [draw setFragmentTexture:photo->preview atIndex:0];
-        [draw setFragmentBytes:&develop length:sizeof develop atIndex:0];
-        [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        [draw endEncoding];
-
-        if (histogram_ready) {
-            id<MTLBuffer> bins = [e->device newBufferWithLength:sizeof(re_histogram) options:MTLResourceStorageModeShared];
-            uint32_t level = photo->preview.mipmapLevelCount > 1 ? 1 : 0;
-            MTLSize grid = MTLSizeMake(MAX(1, photo->preview.width >> level), MAX(1, photo->preview.height >> level), 1);
-            NSUInteger row = e->histogram.threadExecutionWidth;
-            id<MTLComputeCommandEncoder> count = [commands computeCommandEncoder];
-            [count setComputePipelineState:e->histogram];
-            [count setTexture:photo->preview atIndex:0];
-            [count setBytes:&develop length:sizeof develop atIndex:0];
-            [count setBuffer:bins offset:0 atIndex:1];
-            [count setBytes:&level length:sizeof level atIndex:2];
-            [count dispatchThreads:grid
-                threadsPerThreadgroup:MTLSizeMake(row, e->histogram.maxTotalThreadsPerThreadgroup / row, 1)];
-            [count endEncoding];
-            [commands addCompletedHandler:^(id<MTLCommandBuffer> _) {
-                histogram_ready(context, bins.contents);
-            }];
-        }
-        return RE_OK;
+        return found;
     }
 }
 
-static BOOL same_file(const char *a, const char *b) {
-    struct stat x, y;
-    return stat(a, &x) == 0 && stat(b, &y) == 0 && x.st_dev == y.st_dev && x.st_ino == y.st_ino;
+id<MTLRenderCommandEncoder> re_begin_pass(id<MTLCommandBuffer> commands, id<MTLTexture> *target, const float background[4]) {
+    *target = without_encoding(*target);
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor new];
+    pass.colorAttachments[0].texture = *target;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(background[0], background[1], background[2], background[3]);
+    return [commands renderCommandEncoderWithDescriptor:pass];
+}
+
+re_status re_draw_image(REImage *image, const re_develop *develop, const re_frame *frame,
+                        id<MTLRenderCommandEncoder> draw, MTLPixelFormat format) {
+    id<MTLRenderPipelineState> pipeline = pipeline_for(image->engine, image->camera, format);
+    if (!pipeline) return RE_GPU_ERROR;
+    [draw setRenderPipelineState:pipeline];
+    [draw setFragmentTexture:image->texture atIndex:0];
+    [draw setFragmentBytes:develop length:sizeof *develop atIndex:0];
+    [draw setFragmentBytes:frame length:sizeof *frame atIndex:1];
+    [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    return RE_OK;
+}
+
+re_status re_render_image(REImage *image, const re_develop *develop, const re_frame *frame,
+                          id<MTLCommandBuffer> commands, id<MTLTexture> target,
+                          re_histogram_ready histogram_ready, void *context) {
+    if (!commands || !target) return RE_GPU_ERROR;
+    id<MTLRenderCommandEncoder> draw = re_begin_pass(commands, &target, frame->background);
+    re_status status = image ? re_draw_image(image, develop, frame, draw, target.pixelFormat) : RE_OK;
+    [draw endEncoding];
+    if (status != RE_OK || !histogram_ready || !image || image->camera) return status;
+
+    REEngine *e = image->engine;
+    id<MTLBuffer> bins = [e->device newBufferWithLength:sizeof(re_histogram) options:MTLResourceStorageModeShared];
+    NSUInteger row = e->histogram.threadExecutionWidth;
+    id<MTLComputeCommandEncoder> count = [commands computeCommandEncoder];
+    [count setComputePipelineState:e->histogram];
+    [count setTexture:image->texture atIndex:0];
+    [count setBytes:develop length:sizeof *develop atIndex:0];
+    [count setBuffer:bins offset:0 atIndex:1];
+    [count dispatchThreads:MTLSizeMake(480, 320, 1)
+        threadsPerThreadgroup:MTLSizeMake(row, e->histogram.maxTotalThreadsPerThreadgroup / row, 1)];
+    [count endEncoding];
+    [commands addCompletedHandler:^(id<MTLCommandBuffer> _) {
+        histogram_ready(context, bins.contents);
+    }];
+    return RE_OK;
+}
+
+re_status re_image_render(re_image *image, const re_develop *develop, const re_frame *frame,
+                          void *mtl_command_buffer, void *mtl_texture,
+                          re_histogram_ready histogram_ready, void *context) {
+    @autoreleasepool {
+        return re_render_image((__bridge REImage *)image, develop, frame, (__bridge id<MTLCommandBuffer>)mtl_command_buffer,
+                               (__bridge id<MTLTexture>)mtl_texture, histogram_ready, context);
+    }
 }
 
 static NSDictionary *jpeg_properties(NSURL *source, float quality) {
@@ -266,19 +273,55 @@ static NSDictionary *jpeg_properties(NSURL *source, float quality) {
     return out;
 }
 
-re_status re_photo_export_jpeg(re_photo *handle, const re_edits *edits, const char *path, float quality) {
-    @autoreleasepool {
-        REPhoto *photo = (__bridge REPhoto *)handle;
-        REEngine *e = photo->engine;
-        NSURL *url = [NSURL fileURLWithPath:@(path)];
-        NSString *extension = url.pathExtension.lowercaseString;
-        if (![@[ @"jpg", @"jpeg" ] containsObject:extension]) return RE_BAD_DESTINATION;
-        if (same_file(path, photo->url.fileSystemRepresentation)) return RE_BAD_DESTINATION;
+CGSize re_picture_size(const re_develop *d, re_shot shot) {
+    return CGSizeMake(MAX(1, hypot(d->place[0] * shot.width, d->place[4] * shot.height)),
+                      MAX(1, hypot(d->place[1] * shot.width, d->place[5] * shot.height)));
+}
 
-        rawcore_Develop develop = solve(photo, edits, RE_OUTPUT_SRGB);
-        CIImage *image = open_raw(photo->url).outputImage;
-        NSUInteger width = photo->info.width, height = photo->info.height, stride = width * 4;
+static double whole(double x) { return fabs(x - round(x)) < 0.002 ? round(x) : x; }
+
+// The part of `image` the picture shows, laid out as the picture: `width` by `height` from the origin.
+static CIImage *place(CIImage *image, const re_develop *d, double width, double height) {
+    double w = image.extent.size.width, h = image.extent.size.height;
+    double a = whole(d->place[0] * w / width), c = whole(d->place[1] * w / height), x = d->place[2] * w;
+    double b = whole(d->place[4] * h / width), e = whole(d->place[5] * h / height), y = d->place[6] * h;
+    // Without tilt or resizing every pixel is copied, not blended with its neighbours.
+    BOOL exact = a == round(a) && b == round(b) && c == round(c) && e == round(e);
+    if (exact) x = round(x), y = round(y);
+    // Both sides measure from the top left; Core Image measures from the bottom left.
+    CGAffineTransform to_photo = CGAffineTransformMake(a, -b, -c, e, c * height + x, h - e * height - y);
+    CIImage *moved = [[image imageByApplyingTransform:CGAffineTransformMakeTranslation(-image.extent.origin.x, -image.extent.origin.y)]
+        imageByClampingToExtent];
+    CGAffineTransform to_picture = CGAffineTransformInvert(to_photo);
+    moved = exact ? [[moved imageBySamplingNearest] imageByApplyingTransform:to_picture]
+                  : [moved imageByApplyingTransform:to_picture highQualityDownsample:YES];
+    return [moved imageByCroppingToRect:CGRectMake(0, 0, width, height)];
+}
+
+re_status re_export_jpeg(re_engine *engine, const char *path, const re_develop *develop,
+                         const char *to_path, uint32_t longest, float quality) {
+    @autoreleasepool {
+        REEngine *e = (__bridge REEngine *)engine;
+        NSURL *url = [NSURL fileURLWithFileSystemRepresentation:to_path isDirectory:NO relativeToURL:nil];
+        if (![@[ @"jpg", @"jpeg" ] containsObject:url.pathExtension.lowercaseString]) return RE_BAD_DESTINATION;
+        struct stat there;
+        if (lstat(to_path, &there) == 0) return RE_BAD_DESTINATION;
+
+        NSURL *source = readable(path);
+        if (!source) return RE_FILE_ERROR;
+        CIRAWFilter *raw = open_raw(source);
+        re_shot shot;
+        re_status status = read_raw(raw, &shot);
+        if (status != RE_OK) return status;
+        CGSize size = re_picture_size(develop, shot);
+        double scale = longest ? MIN(1, longest / MAX(size.width, size.height)) : 1;
+        NSUInteger width = MAX(1, (NSUInteger)round(size.width * scale)), height = MAX(1, (NSUInteger)round(size.height * scale));
+        if (scale < 1) raw.scaleFactor = (float)scale;
+        CIImage *image = raw.outputImage;
         if (!image) return RE_FILE_ERROR;
+        image = place(image, develop, width, height);
+
+        NSUInteger stride = width * 4;
         NSMutableData *pixels = [NSMutableData dataWithLength:stride * height];
         NSUInteger columns = MIN(width, tile_edge), rows = MIN(height, tile_edge);
         id<MTLTexture> scene = make_texture(e, scene_format, columns, rows, NO, MTLStorageModePrivate);
@@ -298,7 +341,7 @@ re_status re_photo_export_jpeg(re_photo *handle, const re_edits *edits, const ch
                 id<MTLRenderCommandEncoder> draw = [commands renderCommandEncoderWithDescriptor:pass];
                 [draw setRenderPipelineState:e->exact];
                 [draw setFragmentTexture:scene atIndex:0];
-                [draw setFragmentBytes:&develop length:sizeof develop atIndex:0];
+                [draw setFragmentBytes:develop length:sizeof *develop atIndex:0];
                 [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                 [draw endEncoding];
                 [commands commit];
@@ -321,40 +364,13 @@ re_status re_photo_export_jpeg(re_photo *handle, const re_edits *edits, const ch
         CGImageDestinationRef to = CGImageDestinationCreateWithURL((__bridge CFURLRef)part, CFSTR("public.jpeg"), 1, NULL);
         BOOL wrote = NO;
         if (to) {
-            CGImageDestinationAddImage(to, bitmap, (__bridge CFDictionaryRef)jpeg_properties(photo->url, quality));
+            CGImageDestinationAddImage(to, bitmap, (__bridge CFDictionaryRef)jpeg_properties(source, quality));
             wrote = CGImageDestinationFinalize(to);
             CFRelease(to);
         }
         CGImageRelease(bitmap);
-        if (wrote) wrote = rename(part.fileSystemRepresentation, url.fileSystemRepresentation) == 0;
+        if (wrote) wrote = renamex_np(part.fileSystemRepresentation, to_path, RENAME_EXCL) == 0;
         if (!wrote) unlink(part.fileSystemRepresentation);
         return wrote ? RE_OK : RE_FILE_ERROR;
     }
-}
-
-uint32_t re_sidecar_path(const char *photo_path, char *out, uint32_t capacity) {
-    if (capacity == 0) return 0;
-    uint64_t length = rawcore_sidecar_path((const uint8_t *)photo_path, strlen(photo_path), (uint8_t *)out, capacity);
-    if (length >= capacity) {
-        out[0] = 0;
-        return 0;
-    }
-    out[length] = 0;
-    return (uint32_t)length;
-}
-
-re_status re_sidecar_load(const char *path, re_edits *edits) {
-    rawcore_Edits loaded = {0};
-    int32_t status = rawcore_sidecar_load((const uint8_t *)path, strlen(path), &loaded);
-    if (blood_last_trap_code() != 0) return RE_FILE_ERROR;
-    if (status == 0) memcpy(edits, &loaded, sizeof loaded);
-    return (re_status)status;
-}
-
-re_status re_sidecar_save(const char *path, const re_edits *edits) {
-    rawcore_Edits e;
-    memcpy(&e, edits, sizeof e);
-    int32_t status = rawcore_sidecar_save((const uint8_t *)path, strlen(path), &e);
-    if (blood_last_trap_code() != 0) return RE_FILE_ERROR;
-    return (re_status)status;
 }
