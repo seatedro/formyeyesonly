@@ -10,7 +10,10 @@ struct ShioriApp: App {
             LibraryView()
                 .environment(library)
                 .environment(settings)
-                .task { await library.addSamples() }
+                .task {
+                    await library.addSamples()
+                    library.watchNetwork()
+                }
                 .onOpenURL { url in Task { await library.add([url]) } }
         }
     }
