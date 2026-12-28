@@ -1,0 +1,9 @@
+module BookApple {
+    header "book_apple.h"
+    link "bookapple"
+    link framework "Foundation"
+    link framework "CoreText"
+    link framework "CoreGraphics"
+    link framework "ImageIO"
+    export *
+}

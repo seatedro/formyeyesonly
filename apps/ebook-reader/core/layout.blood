@@ -799,6 +799,8 @@ pub fn offset_at(ch: Chapter, m: Measured, l: Layout, page: u64, x: f32, y: f32)
         let next = k + 1
         while next < line.end.to_u64() && b[next] & 0xc0 == 0x80 { next += 1 }
         let w = width_between(ch, m, l, k, next, line.space)
+        // What has no width of its own, such as an accent, goes with the character before it.
+        while next < line.end.to_u64() && (b[next] & 0xc0 == 0x80 || width_between(ch, m, l, next, next + 1, line.space) == 0.0) { next += 1 }
         if x < at + w / 2.0 { return k.to_u32() }
         at = at + w
         k = next

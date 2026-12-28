@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package version="3.0" unique-identifier="id" xmlns="http://www.idpf.org/2007/opf">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="id">sample</dc:identifier>
+    <dc:title>Sample</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="text" href="text.xhtml" media-type="application/xhtml+xml"/>
+    <item id="look" href="look.xhtml" media-type="application/xhtml+xml"/>
+    <item id="clear" href="clear.png" media-type="image/png"/>
+    <item id="drawing" href="drawing.svg" media-type="image/svg+xml"/>
+  </manifest>
+  <spine><itemref idref="text"/><itemref idref="look"/></spine>
+</package>
