@@ -106,13 +106,23 @@ private struct ShelfBook: View {
         VStack(alignment: .leading, spacing: 0) {
             Cover(item: item).frame(maxWidth: .infinity, alignment: .bottomLeading)
             // Always as tall as two lines, so that covers in a row stand on the same shelf.
-            Text(item.title).font(.system(.subheadline, design: .serif, weight: .medium)).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading).padding(.top, 12)
-            HStack(spacing: 6) {
-                Text(item.author.isEmpty ? "Unknown author" : item.author).lineLimit(1)
-                Spacer(minLength: 0)
-                if item.progress > 0 { Text(item.progress, format: .percent.precision(.fractionLength(0))).monospacedDigit() }
+            ZStack(alignment: .topLeading) {
+                VStack(spacing: 3) {
+                    Text("\n").font(.system(.subheadline, design: .serif, weight: .medium)).lineLimit(2, reservesSpace: true)
+                    Text(" ").font(.caption)
+                }
+                .hidden()
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.title).font(.system(.subheadline, design: .serif, weight: .medium)).lineLimit(2).multilineTextAlignment(.leading)
+                    HStack(spacing: 6) {
+                        Text(item.author.isEmpty ? "Unknown author" : item.author).lineLimit(1)
+                        Spacer(minLength: 0)
+                        if item.progress > 0 { Text(item.progress, format: .percent.precision(.fractionLength(0))).monospacedDigit() }
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                }
             }
-            .font(.caption).foregroundStyle(.secondary).padding(.top, 3)
+            .padding(.top, 12)
         }
         .contentShape(.rect)
         .accessibilityElement(children: .combine)

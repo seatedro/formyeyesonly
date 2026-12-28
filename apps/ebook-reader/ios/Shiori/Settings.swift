@@ -18,7 +18,7 @@ struct ReaderSettings: Codable, Equatable {
     var theme = "Paper"
     var themes: [ReaderTheme] = []
     var fontFamily = ""
-    var fontSize = 19.0
+    var fontSize = 18.5
     var fontWeight = 400
     var lineHeight = 1.45
     var letterSpacing = 0.0
@@ -26,10 +26,10 @@ struct ReaderSettings: Codable, Equatable {
     var paragraphSpacing = 0.0
     var paragraphIndent = 1.4
     var indentFirst = false
-    var marginTop = 34.0
+    var marginTop = 46.0
     var marginBottom = 40.0
-    var marginLeft = 28.0
-    var marginRight = 28.0
+    var marginLeft = 26.0
+    var marginRight = 26.0
     var columnWidth = 34.0
     var columns = 0
     var columnGap = 48.0

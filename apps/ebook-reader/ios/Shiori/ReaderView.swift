@@ -17,7 +17,7 @@ struct ReaderView: View {
         ZStack {
             Color(argb: model?.palette.background ?? 0xffffffff).ignoresSafeArea()
             if let model {
-                Pager(model: model, onTap: { toggle(); return true }).ignoresSafeArea()
+                Pager(model: model, onTap: { toggle(); return true }, onRead: { withAnimation(.smooth(duration: 0.2)) { controls = false } }).ignoresSafeArea()
                     .onChange(of: controls || adjusting, initial: true) { model.pager?.controlsShown = controls || adjusting }
                 footer(model)
                 bars(model)
@@ -38,7 +38,7 @@ struct ReaderView: View {
         .onChange(of: settings.reader) { model?.use(settings.reader) }
         .onChange(of: phase) { if phase != .active { leave() } }
         .onDisappear(perform: leave)
-        .sheet(isPresented: $contents) { if let model { ContentsView(model: model) } }
+        .sheet(isPresented: $contents) { if let model { ContentsView(model: model) { controls = false } } }
         .sheet(item: Binding { model?.footnote } set: { model?.footnote = $0 }) { note in
             ScrollView { Text(note.text).font(.custom("Iowan Old Style", size: 18, relativeTo: .body)).lineSpacing(5).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(28).padding(.top, 8) }
                 .foregroundStyle(ink)
@@ -158,6 +158,7 @@ private struct Scrubber: View {
 
 private struct ContentsView: View {
     let model: ReaderModel
+    var onOpen: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -173,7 +174,7 @@ private struct ContentsView: View {
                 .padding(.horizontal, 28).padding(.top, 36).padding(.bottom, 20)
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(entries, id: \.offset) { i, entry in
-                        Button { model.open(entry); dismiss() } label: {
+                        Button { model.open(entry); onOpen(); dismiss() } label: {
                             HStack(alignment: .firstTextBaseline, spacing: 0) {
                                 Text(entry.title).font(.system(.body, design: .serif, weight: entry.depth == 0 ? .medium : .regular)).multilineTextAlignment(.leading)
                                     .opacity(entry.section < 0 ? 0.5 : 1)

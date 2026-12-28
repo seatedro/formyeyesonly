@@ -5,10 +5,13 @@ import UIKit
 struct Pager: UIViewRepresentable {
     var model: ReaderModel
     var onTap: () -> Bool
+    /// Called when the reader goes back to the text, by turning a page or selecting.
+    var onRead: () -> Void
 
     func makeUIView(context: Context) -> PagerView { PagerView(model: model) }
     func updateUIView(_ view: PagerView, context: Context) {
         view.onTap = onTap
+        view.onRead = onRead
         view.backgroundColor = UIColor(Color(argb: model.palette.background))
     }
 }
@@ -17,6 +20,7 @@ struct Pager: UIViewRepresentable {
 final class PagerView: UIView, UIGestureRecognizerDelegate, UIEditMenuInteractionDelegate {
     /// Called for a tap in the middle. For taps at the sides it is asked first whether they are its own.
     var onTap: () -> Bool = { false }
+    var onRead: () -> Void = {}
 
     private let model: ReaderModel
     private var previousView = PageLayer(), currentView = PageLayer(), nextView = PageLayer()
@@ -168,6 +172,7 @@ final class PagerView: UIView, UIGestureRecognizerDelegate, UIEditMenuInteractio
         case .began:
             settle()
             clearSelection()
+            onRead()
         case .changed:
             var t = min(max(-x / w, -1), 1)
             // At either end of the book the page gives a little.
@@ -226,6 +231,7 @@ final class PagerView: UIView, UIGestureRecognizerDelegate, UIEditMenuInteractio
             guard let word = word(at: point, in: current) else { return }
             firstWord = word
             select(word)
+            onRead()
         case .changed:
             guard let firstWord, let word = word(at: point, in: current) else { return }
             select(min(firstWord.lowerBound, word.lowerBound)..<max(firstWord.upperBound, word.upperBound))
