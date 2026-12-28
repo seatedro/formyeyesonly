@@ -5,7 +5,7 @@
 #include <sys/stat.h>
 
 #include "engine_private.h"
-#include "photo_store.h"
+#include "include/photo_store.h"
 
 static const uint32_t thumb_edge = 512;
 

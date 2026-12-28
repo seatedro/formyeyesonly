@@ -2,7 +2,7 @@
 #import <CoreImage/CoreImage.h>
 #import <Metal/Metal.h>
 
-#include "raw_engine.h"
+#include "include/raw_engine.h"
 
 @interface REEngine : NSObject {
   @public

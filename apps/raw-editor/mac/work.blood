@@ -1,0 +1,210 @@
+/// What the app does with files and the engine, between updates.
+namespace raweditor
+
+pub extern service Engine {
+    fn start(cache: [u8]) -> u32 = "editor_start"
+    fn stop() = "editor_stop"
+    fn clear() = "editor_clear"
+    fn add(photo: u32, path: [u8]) = "editor_add"
+    fn shot(photo: u32, path: [u8], mut out: rawcore.Shot) -> u32 = "editor_shot"
+    fn want(thumbs: [u32], previews: [u32], detail: u32) = "editor_want"
+    fn take_changes(mut photos: [u32]) -> u64 = "editor_take_changes"
+    fn ready(photo: u32) -> u32 = "editor_ready"
+    fn histogram(mut out: [f32]) -> u64 = "editor_histogram"
+    fn render(params: [f32]) -> u64 = "editor_render"
+    fn export_to(photo: u32, develop: [f32], to: [u8], longest: u32, quality: f32) = "editor_export"
+    fn exports(mut out: [u32]) = "editor_exports"
+    fn cancel_exports() = "editor_cancel_exports"
+    fn choose_folder(button: [u8], mut out: [u8]) -> u64 = "editor_choose_folder"
+    fn reveal(path: [u8]) = "editor_reveal"
+    fn folder(disposable: u32, mut out: [u8]) -> u64 = "editor_folder"
+}
+
+pub layer Stage: quark.app.SurfaceSource needs { Engine } {
+    fn render(_slot: u32, params: [f32]) -> u64 { Engine.render(params) }
+}
+
+priv const HISTOGRAM: u64 = 260
+const FAILED: u8 = 5
+
+priv fn app_folder(disposable: bool) -> str needs { Engine } {
+    let out = Vec.filled<u8>(1024, 0)
+    let n = Engine.folder(if disposable { 1 } else { 0 }, mut out.items.slice_mut(0, 1024))
+    std.text.from_utf8_lossy(out.view_of()[0..n])
+}
+
+priv fn choose_folder(button: str) -> Option<str> needs { Engine } {
+    let out = Vec.filled<u8>(4096, 0)
+    let n = Engine.choose_folder(std.bytes.of_str(button), mut out.items.slice_mut(0, 4096))
+    if n == 0 { .None } else { .Some(std.text.from_utf8_lossy(out.view_of()[0..n])) }
+}
+
+priv fn last_folder_file(app: Editor) -> str { std.path.join(app.support, "last-folder") }
+
+/// Starts the engine, with these folders for settings and for thumbnails.
+pub fn Editor.start(mut app: Editor, support: str, cache: str) needs { Engine, std.sys.Fs } {
+    app.started = true
+    app.support = support.clone()
+    app.no_gpu = Engine.start(std.bytes.of_str(cache)) == 0
+    app.presets = rawcore.load_presets(std.path.join(support, "presets"))
+}
+
+/// Does the next thing that is waiting. `.None` means that nothing is.
+pub fn do_work(mut app: Editor) -> Option<Msg> needs { Engine, std.sys.Fs } {
+    if !app.started {
+        app.start(app_folder(false), app_folder(true))
+        return .Some(.Worked)
+    }
+    if app.no_gpu { return .None }
+    if std.mem.take(mut app.pending) is .Some(command) {
+        app.read_shots(app.lib.targets(app.reach()))
+        return .Some(.Do(command.clone()))
+    }
+    if app.jobs.len() > 0 {
+        let job = app.jobs.remove(0) ?? return .None
+        app.run_job(job)
+        return .Some(.Worked)
+    }
+    if app.woke {
+        app.woke = false
+        app.take_news()
+        return .Some(.Worked)
+    }
+    let wanted = wanted_of(app)
+    if wanted.0 != app.wanted.0 || wanted.1 != app.wanted.1 || wanted.2 != app.wanted.2 {
+        Engine.want(wanted.0, wanted.1, wanted.2)
+        app.wanted = move wanted
+    }
+    // Another device may have changed the photo since the folder was opened.
+    if app.page is .Photo && app.reread != app.lib.open && !app.lib.is_holding() {
+        app.reread = app.lib.open
+        if app.lib.open is .Some(i) {
+            let stamp = app.lib.photos[i.to_u64()].stamp
+            app.lib.reread(i)
+            if app.lib.photos[i.to_u64()].stamp != stamp { return .Some(.Worked) }
+        }
+    }
+    if app.lib.has_unsaved() && !app.lib.is_holding() {
+        let stuck = app.lib.stuck_count()
+        app.lib.save_some(if app.closing { 1000000 } else { 8 })
+        if app.lib.stuck_count() > stuck { app.notice = "Some edits couldn't be saved. The disk may be full or locked." }
+        if app.lib.has_unsaved() || app.lib.stuck_count() != stuck { return .Some(.Worked) }
+    }
+    .None
+}
+
+/// Reads what the camera recorded for photos the engine hasn't come to yet.
+priv fn Editor.read_shots(mut app: Editor, photos: Vec<u32>) needs { Engine } {
+    for i in photos {
+        if app.lib.photos[i.to_u64()].shot is .Some(_) { continue }
+        let shot = rawcore.unknown_shot()
+        let _ = Engine.shot(i, std.bytes.of_str(app.lib.path_of(i)), mut shot)
+        app.lib.set_shot(i, shot)
+    }
+}
+
+priv fn Editor.take_news(mut app: Editor) needs { Engine } {
+    let photos = Vec.filled<u32>(256, 0)
+    loop {
+        let n = Engine.take_changes(mut photos.items.slice_mut(0, 256))
+        for k in 0..std.num.min(n, 256) {
+            let i = photos[k]
+            let p = i.to_u64()
+            // The last of an old folder's news can come after another was opened.
+            if p >= app.lib.photos.len() { continue }
+            app.ready[p] = Engine.ready(i).to_u8()
+            app.arrivals = (app.arrivals + 1) % 1000000
+            if app.lib.photos[p].shot is .None {
+                let shot = rawcore.unknown_shot()
+                if Engine.shot(i, [], mut shot) != 0 { app.lib.set_shot(i, shot) }
+            }
+        }
+        if n < 256 { break }
+    }
+    if app.histogram.len() == 0 { app.histogram = Vec.filled<f32>(HISTOGRAM, 0.0) }
+    let _ = Engine.histogram(mut app.histogram.items.slice_mut(0, HISTOGRAM))
+    let counts: [u32; 3] = [0, 0, 0]
+    Engine.exports(mut counts)
+    let running = app.exports.total > 0 && app.exports.done + app.exports.failed < app.exports.total
+    app.exports = Exports { total: counts[0], done: counts[1], failed: counts[2] }
+    if running && counts[1] + counts[2] == counts[0] {
+        app.notice = if counts[2] > 0 { "${count_of(counts[2].to_u64(), "photo")} of ${counts[0]} couldn't be exported" } else { "Exported ${count_of(counts[1].to_u64(), "photo")}" }
+    }
+}
+
+priv fn Editor.run_job(mut app: Editor, job: Job) needs { Engine, std.sys.Fs } {
+    match job {
+        .ChooseFolder => if choose_folder("Open") is .Some(folder) { app.open(folder) }
+        .Open(path) => {
+            if path != "" { app.open(path); return }
+            let last = std.sys.Fs.read_text(last_folder_file(app)) catch { std.sys.IoError { .. } => return, std.Malformed { .. } => return }
+            if std.sys.Fs.exists(last) ?? false { app.open(last) }
+        }
+        .SavePreset(name) => {
+            let .Some(i) = app.lib.open else { return }
+            let preset = rawcore.Preset { name: name.clone(), groups: app.groups, edits: app.lib.photos[i.to_u64()].state.edits }
+            let folder = std.path.join(app.support, "presets")
+            app.notice = try { rawcore.save_preset(folder, preset)?; "Saved $name" } catch { _ => "The preset couldn't be saved" }
+            app.presets = rawcore.load_presets(folder)
+        }
+        .DeletePreset(name) => {
+            let folder = std.path.join(app.support, "presets")
+            app.notice = try { rawcore.delete_preset(folder, name)?; "Deleted $name" } catch { _ => "The preset couldn't be deleted" }
+            app.presets = rawcore.load_presets(folder)
+        }
+        .Export => if choose_folder("Export") is .Some(folder) { app.export_into(folder) }
+        .StopExports => {
+            Engine.cancel_exports()
+            app.woke = true
+        }
+        .Reveal => if app.exported_to != "" { Engine.reveal(std.bytes.of_str(app.exported_to)) }
+    }
+}
+
+/// Opens a folder, or the folder of a photo and then that photo.
+pub fn Editor.open(mut app: Editor, path: str) needs { Engine, std.sys.Fs } {
+    let name = std.path.file_name(path) ?? ""
+    let one = rawcore.is_raw_name(name)
+    let folder = if one { std.path.parent(path) ?? path.clone() } else { path.clone() }
+    // What is still unsaved belongs to the folder that is about to close.
+    app.stop_dragging(true)
+    app.lib.save_some(1000000)
+    let lib = rawcore.open_folder(folder, std.path.join(app.support, "sidecars")) catch {
+        std.sys.IoError { .. } => { app.notice = "Couldn't open ${std.path.file_name(folder) ?? folder.clone()}"; return }
+    }
+    app.lib = move lib
+    app.page = .Grid
+    app.sheet = .None
+    app.zoom = .None
+    app.cropping = .None
+    app.scroll = 0.0
+    app.reread = .None
+    app.ready = Vec.filled<u8>(app.lib.photos.len(), 0)
+    Engine.clear()
+    app.wanted = ([], [], 4294967295)
+    for i in 0..app.lib.photos.len() {
+        let photo = i.to_u32()
+        Engine.add(photo, std.bytes.of_str(app.lib.path_of(photo)))
+        if one && app.lib.photos[i].name == name { app.lib.select_only(photo); app.page = .Photo }
+    }
+    try {
+        std.sys.Fs.make_dir_all(app.support)?
+        std.sys.Fs.write_atomic(last_folder_file(app), std.bytes.of_str(folder))?
+    } catch { std.sys.IoError { .. } => app.notice = "This folder won't open by itself next time" }
+}
+
+/// Queues a JPEG of every selected photo, or of the open one.
+pub fn Editor.export_into(mut app: Editor, folder: str) needs { Engine, std.sys.Fs } {
+    let photos: Vec<u32> = []
+    if app.reach() is .Selected { for i in 0..app.lib.photos.len() { if app.lib.photos[i].selected { photos.push(i.to_u32()) } } }
+    if photos.is_empty() { if app.lib.open is .Some(i) { photos.push(i) } }
+    app.read_shots(photos)
+    let paths = app.lib.export_paths(photos, folder)
+    for k in 0..photos.len() {
+        let develop: Vec<f32> = []
+        push_develop(mut develop, app.lib.photos[photos[k].to_u64()].state.edits, app.lib.shot_of(photos[k]))
+        Engine.export_to(photos[k], develop, std.bytes.of_str(paths[k]), app.export_longest, app.export_quality)
+    }
+    if paths.len() > 0 { app.exported_to = paths[0].clone() }
+    app.exports = Exports { total: photos.len().to_u32(), done: 0, failed: 0 }
+}

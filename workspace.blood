@@ -1,4 +1,4 @@
 Workspace {
-    members: ["quark/core", "quark/ui", "quark/app", "quark/gallery", "apps/ebook-reader/core"]
+    members: ["quark/core", "quark/ui", "quark/app", "quark/gallery", "apps/ebook-reader/core", "apps/raw-editor/core", "apps/raw-editor/mac"]
     toolchain: "0.0.24"
 }

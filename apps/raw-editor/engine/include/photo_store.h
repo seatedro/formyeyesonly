@@ -4,6 +4,8 @@
 #ifndef PHOTO_STORE_H
 #define PHOTO_STORE_H
 
+#include <stddef.h>
+
 #include "raw_engine.h"
 
 #ifdef __cplusplus
