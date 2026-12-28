@@ -210,8 +210,9 @@ priv fn paint(mut c: ui.canvas.Ctx, p: Plot) {
                 c.line(a, b, ui.canvas.StrokeStyle { width: m.width, ..ui.canvas.StrokeStyle.plain(ink) })
             } else {
                 let below = ui.canvas.Pt { x: b.x, y: p.height }
-                c.tri_solid(a, b, below, ink, 0)
-                c.tri_solid(a, below, ui.canvas.Pt { x: a.x, y: p.height }, ink, 0)
+                // The edges triangles share are cut sharp, or seams would show between them.
+                c.tri_solid(a, b, below, ink, ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA)
+                c.tri_solid(a, below, ui.canvas.Pt { x: a.x, y: p.height }, ink, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
             }
         }
     }
