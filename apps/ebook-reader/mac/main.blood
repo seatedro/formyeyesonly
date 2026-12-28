@@ -1,0 +1,47 @@
+namespace shiori
+
+pub extern service Kit {
+    fn command(data: [u8]) -> u64 = "shiori_command"
+    fn answer(mut out: [u8]) = "shiori_answer"
+    fn render(slot: u32, params: [f32]) -> u64 = "shiori_render"
+}
+
+pub layer Pages: quark.app.SurfaceSource needs { Kit } {
+    fn render(slot: u32, params: [f32]) -> u64 { Kit.render(slot, params) }
+}
+
+pub fn work(mut app: Desk) -> Option<Msg> needs { Kit } {
+    let job = app.jobs.remove(0) ?? return .None
+    let n = Kit.command(std.bytes.of_str(std.json.encode(job)))
+    if n == 0 { return .Some(.Error("The reader couldn’t load. Check the Shiori app bundle.")) }
+    let out = Vec.filled<u8>(n, 0)
+    Kit.answer(mut out.items.slice_mut(0, n))
+    let text = std.text.from_utf8_lossy(out.view_of())
+    let result = try { std.json.decode<Snapshot>(text)? } catch { _ => return .Some(.Error("The reader returned an invalid response.")) }
+    .Some(.Received(move result))
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, quark.app.MacWindow, Kit, Pages } {
+        let options = quark.app.WindowOptions { title: "Shiori", width: 1180.0, height: 800.0, min_width: 840.0, min_height: 600.0, fonts: [(ui.FACE_USER, "Iowan Old Style")], theme: library_theme(false) }
+        if std.sys.Env.var("SHIORI_PICTURES") is .Some(to) {
+            if std.sys.Env.var("SHIORI_TEST_ROOT").is_none() { return 3 }
+            let .Some(o) = quark.app.Offscreen.open<Desk, Msg>(Desk.new(), .Some(.Do("start", "")), options) else { return 4 }
+            defer o.close()
+            o.work { mut app => work(mut app) }
+            if o.adapter.app.data.cards.len() == 0 || !o.picture(std.path.join(to, "library.png")) { return 5 }
+            let first = o.adapter.app.data.cards[0].id.clone()
+            o.act(.Do("open", first.clone()))
+            o.work { mut app => work(mut app) }
+            if !o.adapter.app.data.reading || !o.picture(std.path.join(to, "paper.png")) { return 6 }
+            o.act(.Do("panel", "Appearance"))
+            o.act(.Do("setting", "Night"))
+            o.work { mut app => work(mut app) }
+            if !o.picture(std.path.join(to, "night.png")) { return 7 }
+            o.act(.Do("quit", ""))
+            o.work { mut app => work(mut app) }
+            return 0
+        }
+        quark.app.run_ui_with<Desk, Msg>(Desk.new(), .Some(.Do("start", "")), options) { mut app => work(mut app) }
+    }
+}

@@ -1,0 +1,130 @@
+namespace shiori
+
+priv fn option(name: str, on: bool, t: quark.ui.Theme) -> quark.ui.Div<Msg> { button(name, "setting", name, on, t) }
+
+priv fn slider(label: str, v: f32, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
+    row().w(258.0).h(28.0).justify_between().child(quiet(label, 86.0, t))
+        .child(quark.ui.slider(label.clone(), label.clone(), std.num.clamp(v, 0.0, 1.0)).w(160.0))
+}
+
+priv fn appearance(s: book.Settings, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
+    let themes = row().gap(12.0)
+    for name in ["Paper", "White", "Sepia", "Slate", "Night"] {
+        let sample = s.clone()
+        sample.theme = name.clone()
+        let c = reader_theme(sample).colors
+        themes = themes.child(row().w(40.0).h(40.0).rounded(20.0).justify_center().bg(c.background)
+            .border(if s.theme == name { 2.0 } else { 0.5 }, if s.theme == name { t.colors.accent } else { t.colors.border })
+            .id("setting:$name").semantic_role(.Button).accessibility_label(name.clone()).selected(s.theme == name)
+            .on_click(.Do("setting", name.clone())).child(serif("Aa", 16.0, 32.0).color(c.text)))
+    }
+    let custom = row().gap(10.0).child(serif("Colors", 19.0, 126.0))
+    for theme in s.themes {
+        if theme.name == "Custom" { custom = custom.child(option("Custom", s.theme == "Custom", t)) }
+    }
+    let palette = s.current_theme()
+    col().flex_1().w(268.0).scroll_y().id("style").gap(10.0)
+        .child(quiet(s.theme, 250.0, t)).child(move themes)
+        .child(row().child(option("Pages", s.flow is .Pages, t)).child(option("Scroll", s.flow is .Scroll, t)))
+        .child(serif("Type", 19.0, 250.0))
+        .child(row().child(option("Default", s.font_family == "", t)).child(option("Georgia", s.font_family == "Georgia", t)).child(option("Avenir", s.font_family == "Avenir", t)))
+        .child(quark.ui.text_input("family", "Installed font family", s.font_family.clone()))
+        .child(slider("Size", (s.font_size - 12.0) / 32.0, t))
+        .child(slider("Weight", (s.font_weight.to_f32() - 100.0) / 800.0, t))
+        .child(slider("Leading", (s.line_height - 1.0) / 1.4, t))
+        .child(slider("Letters", (s.letter_spacing + 0.05) / 0.25, t))
+        .child(slider("Words", (s.word_spacing + 0.1) / 0.6, t))
+        .child(slider("Paragraphs", s.paragraph_spacing / 2.5, t))
+        .child(slider("Indent", s.paragraph_indent / 4.0, t))
+        .child(row().child(option("Indent first", s.indent_first, t)).child(option("Hyphens", s.hyphenation, t)))
+        .child(serif("Page", 19.0, 250.0))
+        .child(row().child(option("Left", s.align is .Start, t)).child(option("Justify", s.align is .Justify, t)))
+        .child(quiet("Columns", 220.0, t))
+        .child(row().child(option("Auto", s.columns == 0, t)).child(option("One", s.columns == 1, t)).child(option("Two", s.columns == 2, t)))
+        .child(slider("Measure", (s.column_width - 16.0) / 44.0, t))
+        .child(slider("Gutter", s.column_gap / 100.0, t))
+        .child(slider("Sides", s.margin_left / 140.0, t))
+        .child(slider("Top", s.margin_top / 100.0, t))
+        .child(slider("Bottom", s.margin_bottom / 100.0, t))
+        .child(quiet("Publisher’s style", 220.0, t))
+        .child(row().child(option("Book", s.book_style is .Keep, t)).child(option("Blend", s.book_style is .Blend, t)).child(option("Plain", s.book_style is .Ignore, t)))
+        .child(move custom)
+        .child(quiet("Enter colors as #rrggbb", 230.0, t))
+        .child(swatch("Paper color", palette.background, t))
+        .child(swatch("Ink color", palette.text, t))
+        .child(swatch("Secondary", palette.secondary, t))
+        .child(swatch("Link color", palette.link, t))
+        .child(swatch("Selection", palette.selection, t))
+        .child(option("Reset", false, t))
+}
+
+priv fn swatch(label: str, value: str, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
+    row().w(252.0).gap(8.0)
+        .child(row().w(18.0).h(18.0).rounded(9.0).border(0.5, t.colors.border).bg(color(value)))
+        .child(col().w(86.0).child(quiet(label, 84.0, t)))
+        .child(col().w(130.0).child(quark.ui.text_input(label.clone(), label.clone(), value.clone())))
+}
+
+priv fn side(app: Desk, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
+    let panel = col().w(PANEL).h_full().p(18.0).bg(t.colors.surface).gap(14.0)
+        .child(row().justify_between().w(266.0).child(serif(app.panel, 22.0, 212.0)).child(icon("xmark", "Close", "panel", "", t)))
+    if app.panel == "Appearance" { return panel.child(appearance(app.settings, t)) }
+    if app.panel == "Search" {
+        panel = panel.child(quark.ui.text_input("search", "Find in book", app.query.clone()))
+        let count = app.data.lines.len()
+        if app.query != "" { panel = panel.child(quiet(if app.data.searching { "Searching…" } else { "$count results" }, 250.0, t)) }
+    }
+    if app.panel == "Notes" && app.data.lines.len() == 0 {
+        panel = panel.child(quark.ui.text("Select text to highlight it or add a note. Bookmarks also appear here.").color(t.colors.text_muted))
+    }
+    let list = col().scroll_y().id("lines").flex_1().w(266.0).gap(6.0)
+    for i in 0..app.data.lines.len() {
+        let entry = app.data.lines[i]
+        let controls = entry.kind != ""
+        let w: f32 = if controls { 176.0 } else { 242.0 }
+        let line = col().w(w).py(8.0).gap(4.0).id("go:$i").semantic_role(.Button).accessibility_label(entry.title.clone())
+            .on_click(.Do("go", "$i")).child(quark.ui.text(entry.title.clone()).fit(w))
+        if entry.subtitle != "" { line = line.child(quiet(entry.subtitle, w, t)) }
+        let r = row().w(260.0).px(8.0).rounded(6.0).bg(if entry.selected { t.colors.border } else { t.colors.text.with_opacity(0.0) })
+            .child(move line)
+        if entry.kind == "highlight" { r = r.child(icon("pencil", "Edit note", "note", entry.id, t)) }
+        if controls { r = r.child(icon("trash", "Remove mark", "remove", entry.id, t)) }
+        list = list.child(move r)
+    }
+    panel.child(move list)
+}
+
+priv fn footer(app: Desk, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
+    let bar = row().w_full().h(FOOT).justify_center().gap(12.0)
+    if app.data.selection {
+        bar = bar.child(button("Copy", "copy", "", false, t)).child(button("Define", "define", "", false, t))
+            .child(button("Note", "note", "", false, t))
+        let colors = app.settings.current_theme().highlights
+        for i in 0..colors.len() {
+            bar = bar.child(row().w(24.0).h(24.0).rounded(12.0).bg(color(colors[i])).border(0.5, t.colors.border)
+                .id("highlight:$i").semantic_role(.Button).accessibility_label("Highlight ${i + 1}").on_click(.Do("highlight", "$i")))
+        }
+        return bar
+    }
+    bar.child(icon("chevron.left", "Previous page", "previous", "", t))
+        .child(quark.ui.slider("seek", "Reading progress", app.data.progress).w(std.num.min(app.width * 0.46, 520.0)))
+        .child(quiet(app.data.page, 130.0, t)).child(icon("chevron.right", "Next page", "next", "", t))
+}
+
+pub fn reading(app: Desk, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
+    let bar = row().w_full().h(BAR).px(18.0).gap(4.0)
+        .child(icon("books.vertical", "Library", "library", "", t))
+        .child(icon("list.bullet", "Contents", "panel", "Contents", t))
+        .child(icon("magnifyingglass", "Search", "panel", "Search", t))
+    if app.data.back { bar = bar.child(icon("arrow.uturn.backward", "Back", "back", "", t)) }
+    bar = bar.child(quark.ui.spacer()).child(serif(app.data.title, 16.0, app.width - 420.0)).child(quark.ui.spacer())
+        .child(icon(if app.data.bookmarked { "bookmark.fill" } else { "bookmark" }, "Bookmark", "bookmark", "", t))
+        .child(icon("note.text", "Notes", "panel", "Notes", t))
+        .child(button("Aa", "panel", "Appearance", app.panel == "Appearance", t))
+        .child(icon("arrow.up.left.and.arrow.down.right", "Full screen", "fullscreen", "", t))
+    let (w, h) = page_size(app)
+    let page = row().w_full().h(h)
+    if app.panel != "" { page = page.child(side(app, t)) }
+    page = page.child(col().w(w).h(h).on_pointer("page").child(quark.ui.surface(1, w, h)))
+    col().w_full().h_full().child(move bar).child(move page).child(footer(app, t))
+}

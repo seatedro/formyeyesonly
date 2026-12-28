@@ -681,6 +681,7 @@ int32_t book_reader_open(BookLibrary *library, BookFonts *fonts, const uint8_t *
         if (code != BOOK_OK) return code;
         uint64_t book = book_file_handle(r->_file);
         r->_info = [NSJSONSerialization JSONObjectWithData:book_fetch(1, ^(void *out, size_t n, uint64_t *need) { return book_info(book, out, n, need); }) options:0 error:NULL];
+        if (r->_id.length == 64 && ![r->_info[@"identity"][@"hash"] isEqual:r->_id]) return BOOK_DAMAGED;
         r->_count = [r->_info[@"sections"] count];
         r->_sections = [NSMutableArray new];
         for (NSUInteger i = 0; i < r->_count; i++) [r->_sections addObject:NSNull.null];
@@ -969,7 +970,7 @@ int32_t book_reader_toggle_bookmark(BookReader *reader) {
     }
 }
 
-int32_t book_reader_highlight(BookReader *reader, uint32_t color, uint8_t id[BOOK_ID_LENGTH]) {
+int32_t book_reader_highlight_id(BookReader *reader, uint32_t color, uint8_t *out, size_t length, uint64_t *needed) {
     @autoreleasepool {
         Reader *r = R(reader);
         if (r->_marksFrozen) return BOOK_NEWER;
@@ -985,11 +986,16 @@ int32_t book_reader_highlight(BookReader *reader, uint32_t color, uint8_t id[BOO
         }
         mark[@"color"] = @(color);
         mark[@"updated"] = @(book_now());
-        memcpy(id, [mark[@"id"] UTF8String], BOOK_ID_LENGTH);
+        book_give([mark[@"id"] dataUsingEncoding:NSUTF8StringEncoding], out, length, needed);
         r->_start = r->_end = 0;
         [r marksChanged];
         return BOOK_OK;
     }
+}
+
+int32_t book_reader_highlight(BookReader *reader, uint32_t color, uint8_t id[BOOK_ID_LENGTH]) {
+    uint64_t needed;
+    return book_reader_highlight_id(reader, color, id, BOOK_ID_LENGTH, &needed);
 }
 
 static int32_t change_mark(BookReader *reader, const uint8_t *id, size_t length, NSString *field, NSObject *value) {

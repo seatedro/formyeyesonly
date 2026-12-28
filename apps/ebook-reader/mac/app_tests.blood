@@ -1,0 +1,87 @@
+namespace shiori.tests
+
+priv fn window(w: f32, h: f32) -> quark.app.UiTestHarness<shiori.Desk, shiori.Msg> {
+    let app = shiori.Desk.new()
+    app.width = w
+    app.height = h
+    let harness = quark.app.UiTestHarness.new<shiori.Desk, shiori.Msg>(move app, shiori.library_theme(false), w, h)
+    harness.adapter.app.jobs.clear()
+    harness
+}
+
+test "shelf navigation and grouped details at the smallest window" {
+    let h = window(840.0, 600.0)
+    let data = shiori.Snapshot {
+        heading: "All Books"
+        cards: [
+            shiori.Card { id: "a", title: "Summer", subtitle: "R. Test" }
+            shiori.Card { id: "b", title: "Spring", subtitle: "2 books", series: "spring" }
+        ]
+        shelves: [shiori.Line { id: "1", title: "To read" }]
+    }
+    h.act(.Received(data.clone()))
+    assert h.click_node("series:spring")
+    assert h.adapter.app.series == "spring"
+    h.act(.Received(move data))
+    assert h.click_node("detail:b")
+    assert h.adapter.app.detail == "b"
+    assert h.click_node("toggle:1")
+    let jobs = h.adapter.app.jobs
+    assert jobs[jobs.len() - 1].value == "b"
+    assert h.click_node("detail:")
+    assert h.click_node("shelf:1")
+    assert h.adapter.app.shelf == "1" && h.adapter.app.series == ""
+}
+
+test "reader layout, keys, search, notes and live settings" {
+    let h = window(1180.0, 800.0)
+    h.act(.Received(shiori.Snapshot { reading: true, title: "Whale", page: "1 of 48" }))
+    let .Some(r) = h.bounds("page") else { assert false; return }
+    assert r.w == 1180.0 && r.y == shiori.BAR && r.h == 800.0 - shiori.BAR - shiori.FOOT
+    h.input(.Key { key: .Right })
+    assert h.adapter.app.jobs[0].action == "next"
+    assert h.click_node("panel:Appearance")
+    let .Some(inner) = h.bounds("page") else { assert false; return }
+    assert inner.w == r.w - shiori.PANEL && inner.x == shiori.PANEL
+    assert h.click_node("setting:Night")
+    assert h.adapter.app.settings.theme == "Night"
+    assert h.click_node("setting:Scroll")
+    assert h.adapter.app.settings.flow is .Scroll
+    h.act(.Slide("Size", 0.5))
+    assert h.adapter.app.settings.font_size == 28.0
+    h.act(.Typed("Paper color", "#fff"))
+    assert h.adapter.app.settings.theme == "Night"
+    h.act(.Typed("Paper color", "#eeeedd"))
+    assert h.adapter.app.settings.theme == "Custom" && !h.adapter.app.settings.current_theme().dark
+    h.input(.Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } })
+    assert h.adapter.app.panel == "Search"
+    h.act(.Typed("search", "café"))
+    assert h.adapter.app.query == "café"
+    h.act(.Received(shiori.Snapshot { reading: true, selection: true }))
+    assert h.click_node("define:")
+    assert h.click_node("highlight:2")
+    let jobs = h.adapter.app.jobs
+    assert jobs[jobs.len() - 1].action == "highlight" && jobs[jobs.len() - 1].value == "2"
+    assert h.click_node("note:")
+}
+
+test "a dropped book stays a path and the page surface fits the Metal slot limit" {
+    let h = window(1180.0, 800.0)
+    assert h.offer(.Files(["/tmp/Tōkyō.epub", "/tmp/B.epub"]))
+    assert h.adapter.app.jobs[0].value == "/tmp/Tōkyō.epub" && h.adapter.app.jobs[1].action == "import"
+    for w in [840.0f32, 1180.0, 4096.0] {
+        h.act(.Size(w, w, 2.0))
+        let g = shiori.grid(h.adapter.app)
+        assert g.w > 0.0 && g.count + 1 <= ui.MAX_EXTERNAL.to_u64()
+    }
+}
+
+test "the JSON bridge accepts Swift snapshots and round trips reader settings" {
+    let s = std.json.decode<shiori.Snapshot>("{\"cards\":[{\"id\":\"123\",\"title\":\"A\",\"subtitle\":\"B\",\"progress\":0.5}],\"reading\":false}")?
+    assert s.cards[0].progress == 0.5
+    let h = window(1024.0, 720.0)
+    h.act(.Do("setting", "Two"))
+    let request = std.json.decode<shiori.Request>(std.json.encode(h.adapter.app.jobs[0]))?
+    let settings = book.Settings.from_json(request.settings)?
+    assert settings.columns == 2 && settings.current_theme().background == "#f9f5ed"
+}
