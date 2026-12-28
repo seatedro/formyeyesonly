@@ -1,0 +1,59 @@
+namespace book
+
+priv const STORY: str = "<p>It was a dark night. The rain fell.</p><p>Then the rain fell again, and caf\u{e9}s closed.</p>"
+
+priv fn words(ch: Chapter, p: Place) -> str { ch.text[p.start.to_u64()..p.end.to_u64()].clone() }
+
+test "a highlight is found again under any settings and in a corrected edition" {
+    let ch = chapter_of(STORY, "")?
+    let at = ch.text.rfind("rain fell")?.to_u32()
+    let a = ch.anchor_at(at, at + 9)
+    assert a.text == "rain fell" && ch.find_anchor(a) == Place { start: at, end: at + 9, found: .Exact }
+    let corrected = chapter_of("<h1>New preface</h1>$STORY", "")?
+    let p = corrected.find_anchor(a)
+    assert p.found == .Moved && words(corrected, p) == "rain fell" && p.start.to_u64() == corrected.text.rfind("rain fell")?
+}
+
+test "a place without words is found by those around it" {
+    let ch = chapter_of(STORY, "")?
+    let at = ch.text.find("Then")?.to_u32()
+    let moved = chapter_of("<p>More.</p>$STORY", "")?
+    let p = moved.find_anchor(ch.anchor_at(at, at))
+    assert p.found == .Moved && p.start.to_u64() == moved.text.find("Then")? && p.end == p.start
+    let end = ch.text.len().to_u32()
+    assert ch.find_anchor(ch.anchor_at(end, end)) == Place { start: end, end, found: .Exact }
+}
+
+test "a lost passage gives a guess that is never outside the text" {
+    let ch = chapter_of(STORY, "")?
+    let a = ch.anchor_at(60, 70)
+    for body in ["", "<p>\u{e9}</p>", "<p>${std.text.repeat("\u{4e00}", 40)}</p>"] {
+        let other = chapter_of(body, "")?
+        let p = other.find_anchor(a)
+        assert p.found == .Guess && p.start <= p.end && p.end.to_u64() <= other.text.len()
+        let _ = words(other, p)
+    }
+}
+
+test "anchors never split a character" {
+    let ch = chapter_of(STORY, "")?
+    for i in 0..ch.text.len().to_u32() + 3 {
+        let a = ch.anchor_at(i, i + 3)
+        assert ch.find_anchor(a).found == .Exact
+    }
+}
+
+test "marks survive a round trip" {
+    let ch = chapter_of(STORY, "")?
+    let m = Marks.new(Identity { identifier: "urn:x", hash: "00" })
+    m.position = .Some(Position { anchor: ch.anchor_at(5, 5), progress: 0.25, updated: 1_800_000_000_000, device: "Mac" })
+    m.bookmarks.push(Bookmark { id: "b1", anchor: ch.anchor_at(0, 0), created: 1, updated: 2, deleted: true })
+    m.highlights.push(Highlight { id: "h1", anchor: ch.anchor_at(3, 9), color: 2, note: "why \"dark\"?\n", tags: ["mood"], created: 3, updated: 3 })
+    assert Marks.from_json(m.to_json())? == m
+    assert (try Marks.from_json("{\"version\": 7}")) == Result.Err(FileError.Newer { version: 7 })
+}
+
+test "an old file without the newer lists still opens" {
+    let m = Marks.from_json("{\"version\":1,\"book\":{\"identifier\":\"\",\"hash\":\"ab\"}}")?
+    assert m.position is .None && m.highlights.len() == 0
+}

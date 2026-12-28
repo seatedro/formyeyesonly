@@ -1,0 +1,8 @@
+/// The command line: look inside a book, and time the library.
+Package {
+    name: "booktool"
+    src: "."
+    entry: "booktool.main"
+    caps: [.Fs, .Stdio, .Env]
+    deps: [Dep { name: "book", caps: [] }]
+}

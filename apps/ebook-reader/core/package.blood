@@ -1,0 +1,12 @@
+/// Opens EPUBs and lays them out. It has no access to files, the network or the clock (`caps: []`),
+/// so nothing inside a book can reach them either.
+Package {
+    name: "book"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "zip", source: .Blood, caps: [] }
+        Dep { name: "html", source: .Blood, caps: [] }
+        Dep { name: "image", source: .Blood, caps: [] }
+    ]
+}

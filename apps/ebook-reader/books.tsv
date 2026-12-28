@@ -1,0 +1,15 @@
+# name	kind	source	[commit]
+# gutenberg: a book number and the EPUB version. Project Gutenberg rebuilds its files, so they can change.
+# standard: a Standard Ebooks repository, packed from a fixed commit.
+# w3c: the W3C's EPUB 3 test files, each packed as a book, from a fixed commit.
+war-and-peace	gutenberg	2600	epub3
+war-and-peace-epub2	gutenberg	2600	epub2
+alice	gutenberg	11	epub3
+moby-dick	gutenberg	2701	epub3
+pride-and-prejudice	gutenberg	1342	epub3
+alice-rackham	gutenberg	28885	epub3
+rashomon-japanese	gutenberg	1982	epub3
+decline-and-fall-notes	gutenberg	731	epub3
+war-and-peace-standard	standard	leo-tolstoy_war-and-peace_louise-maude_aylmer-maude	3d6df478b3f34bb376e6b65c54e9e997b47c91fa
+sherlock-standard	standard	arthur-conan-doyle_the-adventures-of-sherlock-holmes	c01033faf1a518ce2d24cc1bfa0f7b96c6a370a4
+w3c	w3c	w3c/epub-tests	dbbe050e4c68311514fbd36bf513376598747e0b

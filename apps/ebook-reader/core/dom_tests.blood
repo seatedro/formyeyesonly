@@ -1,0 +1,57 @@
+namespace book
+
+priv fn outline(d: Dom, id: u32) -> str {
+    let out = ""
+    for child in d.children(id) {
+        let node = d.nodes[child.to_u64()]
+        if node.name == "" {
+            out.push(d.text[node.from.to_u64()..node.to.to_u64()])
+        } else {
+            out.push("[${node.name}${outline(d, child)}]")
+        }
+    }
+    out
+}
+
+test "well-formed markup keeps its shape" {
+    let d = Dom.parse("<?xml version='1.0'?><html><body><p id=\"a\">One <em>two</em>&amp;&#x41;&nbsp;</p><hr/></body></html>", .Xhtml)?
+    assert outline(d, 0) == "[html[body[pOne [emtwo]&A\u{a0}][hr]]]"
+    let .Some(q) = d.find(0, "p") else { fail std.NotFound {} }
+    assert d.attr_or(q, "id") == "a"
+}
+
+test "broken markup still gives its text" {
+    assert outline(Dom.parse("<p>a<p>b<br>c</i> d < e & f<b>g", .Xhtml)?, 0) == "[pa][pb[br]c d < e & f[bg]]"
+    assert outline(Dom.parse("<ul><li>a<li>b</ul>c", .Xhtml)?, 0) == "[ul[lia][lib]]c"
+    assert outline(Dom.parse("<p title=\"x", .Xhtml)?, 0) == "[p]"
+    assert outline(Dom.parse("text <", .Xhtml)?, 0) == "text <"
+    assert outline(Dom.parse("", .Xhtml)?, 0) == ""
+}
+
+test "entities a document declares do not exist" {
+    let bomb = "<!DOCTYPE lolz [<!ENTITY a \"ha>]\"><!ENTITY b \"&a;&a;\"><!ENTITY x SYSTEM \"file:///etc/passwd\">]><p>&b;&x;</p>"
+    assert outline(Dom.parse(bomb, .Xhtml)?, 0) == "[p&b;&x;]"
+}
+
+test "scripts are dropped and styles are kept as they are" {
+    assert outline(Dom.parse("<script>if (a < b) { x('</p>') }</script>x<style>a > b { }</style>", .Xhtml)?, 0) == "[script]x[stylea > b { }]"
+}
+
+test "very deep nesting is flattened, not followed" {
+    let deep = std.text.repeat("<div>", 5000)
+    deep.push("x")
+    deep.push(std.text.repeat("</div>", 5000))
+    deep.push("<p>y</p>")
+    let d = Dom.parse(deep, .Xhtml)?
+    assert d.nodes.len() < 200
+    assert d.text == "xy"
+    let .Some(p) = d.find(0, "p") else { fail std.NotFound {} }
+    assert d.nodes[p.to_u64()].parent == 0
+}
+
+test "text is decoded from UTF-16 and Latin-1" {
+    assert decode_text(b"\xff\xfe<\x00a\x00") == "<a"
+    assert decode_text(b"\xfe\xff\x00<\x00a") == "<a"
+    assert decode_text(b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>caf\xe9").ends_with("caf\u{e9}")
+    assert decode_text(b"\xef\xbb\xbfhi") == "hi"
+}

@@ -1,0 +1,159 @@
+/// Everything a reader can adjust, saved as versioned JSON.
+namespace book
+
+/// Raise this when a field changes meaning, and teach [[Settings.from_json]] to read the old form.
+/// New fields with a default don't need it: older files simply lack them.
+pub const SETTINGS_VERSION: u32 = 1
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum TextAlign { @std.Json(rename_all: "snake_case") Start, Justify }
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum Flow { @std.Json(rename_all: "snake_case") Pages, Scroll }
+
+/// How much of the book's own design to keep.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum BookStyle {
+    /// All of it. The reader's settings fill in what the book leaves open.
+    @std.Json(rename_all: "snake_case") Keep
+    /// Its emphasis, headings, centring and special blocks, but the reader's font, colours and spacing.
+    Blend
+    /// None of it.
+    Ignore
+}
+
+/// Colours are written "#rrggbb".
+@derive(std.Json, std.Eq, std.Show)
+pub struct Theme {
+    pub name: str
+    pub dark: bool
+    pub background: str
+    pub text: str
+    pub secondary: str
+    pub link: str
+    pub selection: str
+    /// The colours a highlight can have, by their index in [[Highlight]].
+    pub highlights: Vec<str>
+}
+
+/// Sizes are in points. Those said to be in ems grow with the font.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Settings {
+    pub version: u32
+    /// The name of one of `themes`, or of [[built_in_themes]].
+    pub theme: str = "Paper"
+    pub themes: Vec<Theme> = []
+    /// A family installed on the device, or "" for the app's own choice.
+    pub font_family: str = ""
+    pub font_size: f32 = 18.0
+    /// 100 to 900. Bold text stays 300 above it.
+    pub font_weight: u32 = 400
+    /// Over the font size.
+    pub line_height: f32 = 1.5
+    /// In ems.
+    pub letter_spacing: f32 = 0.0
+    pub word_spacing: f32 = 0.0
+    pub paragraph_spacing: f32 = 0.0
+    pub paragraph_indent: f32 = 1.4
+    /// Whether a paragraph after a heading or a break is indented too.
+    pub indent_first: bool = false
+    pub margin_top: f32 = 48.0
+    pub margin_bottom: f32 = 48.0
+    pub margin_left: f32 = 32.0
+    pub margin_right: f32 = 32.0
+    /// The widest a column gets, in ems, or 0 to fill the page.
+    pub column_width: f32 = 34.0
+    /// 1 to 4, or 0 for one or two as fits.
+    pub columns: u32 = 0
+    pub column_gap: f32 = 48.0
+    pub align: TextAlign = .Justify
+    pub hyphenation: bool = true
+    pub flow: Flow = .Pages
+    pub book_style: BookStyle = .Blend
+}
+
+@derive(std.Eq, std.Show)
+pub enum FileError {
+    Malformed { reason: str }
+    /// A newer version of the app wrote it. It must not be overwritten.
+    Newer { version: u64 }
+}
+
+pub fn Settings.new() -> Settings { Settings { version: SETTINGS_VERSION } }
+
+/// The version of a saved file, after checking that this library can read it.
+priv fn check_version(text: str, newest: u32) -> u64 fails { FileError } {
+    let v = try { std.json.Value.parse(text)? } catch { e => fail FileError.Malformed { reason: "$e" } }
+    let version: Option<u64> = if v.get_view("version") is .Some(n) { n.as_u64() } else { .None }
+    let .Some(n) = version else { fail FileError.Malformed { reason: "no version" } }
+    if n > newest.to_u64() { fail FileError.Newer { version: n } }
+    if n == 0 { fail FileError.Malformed { reason: "version 0" } }
+    n
+}
+
+/// Reads saved settings. Missing fields take their defaults and values out of range are brought into it.
+pub fn Settings.from_json(text: str) -> Settings fails { FileError } {
+    let _ = check_version(text, SETTINGS_VERSION)?
+    let s = try { std.json.decode<Settings>(text)? } catch { e => fail FileError.Malformed { reason: "$e" } }
+    s.tidy()
+    s
+}
+
+pub fn Settings.to_json(s: Settings) -> str { std.json.encode(s) }
+
+/// Brings every value into the range that layout can handle.
+pub fn Settings.tidy(mut s: Settings) {
+    s.version = SETTINGS_VERSION
+    s.font_size = std.num.clamp(s.font_size, 6.0, 96.0)
+    s.font_weight = std.num.clamp(s.font_weight, 100, 900)
+    s.line_height = std.num.clamp(s.line_height, 0.8, 4.0)
+    s.letter_spacing = std.num.clamp(s.letter_spacing, -0.1, 1.0)
+    s.word_spacing = std.num.clamp(s.word_spacing, -0.2, 2.0)
+    s.paragraph_spacing = std.num.clamp(s.paragraph_spacing, 0.0, 5.0)
+    s.paragraph_indent = std.num.clamp(s.paragraph_indent, 0.0, 10.0)
+    s.margin_top = std.num.clamp(s.margin_top, 0.0, 1000.0)
+    s.margin_bottom = std.num.clamp(s.margin_bottom, 0.0, 1000.0)
+    s.margin_left = std.num.clamp(s.margin_left, 0.0, 1000.0)
+    s.margin_right = std.num.clamp(s.margin_right, 0.0, 1000.0)
+    s.column_width = if s.column_width <= 0.0 { 0.0 } else { std.num.clamp(s.column_width, 10.0, 200.0) }
+    s.columns = std.num.min(s.columns, 4)
+    s.column_gap = std.num.clamp(s.column_gap, 0.0, 400.0)
+    s.themes.retain { (t: Theme) -> bool => t.is_valid() }
+}
+
+pub fn Theme.is_valid(t: Theme) -> bool {
+    if t.name == "" { return false }
+    for c in [t.background.clone(), t.text.clone(), t.secondary.clone(), t.link.clone(), t.selection.clone()] { if !is_hex_color(c) { return false } }
+    for c in t.highlights { if !is_hex_color(c) { return false } }
+    true
+}
+
+priv fn is_hex_color(s: str) -> bool { s.len() == 7 && s.starts_with("#") && read_color(s) is .Some }
+
+/// A theme colour as 0xAARRGGBB.
+pub fn theme_color(s: str) -> u32 { read_color(s) ?? 0xff00_0000 }
+
+priv fn make_theme(name: str, dark: bool, background: str, text: str, secondary: str, link: str, selection: str, highlights: [str; 5]) -> Theme {
+    Theme {
+        name: name.clone(), dark, background: background.clone(), text: text.clone(), secondary: secondary.clone(), link: link.clone(), selection: selection.clone()
+        highlights: [h.clone() for h in highlights]
+    }
+}
+
+/// Paper, Sepia, Slate and Night.
+pub fn built_in_themes() -> Vec<Theme> {
+    [
+        make_theme("Paper", false, "#ffffff", "#1a1a1a", "#6b6b6b", "#1f5fbf", "#cfe0fb", ["#fff1a8", "#cdeec4", "#c7e3fa", "#f9d0dd", "#e0d4f7"])
+        make_theme("Sepia", false, "#f6ecd9", "#4a3a28", "#8a7559", "#8a4b1a", "#e6d3ae", ["#f2d98a", "#cfdba3", "#c3d6d6", "#ecc0a9", "#d9c6d6"])
+        make_theme("Slate", true, "#2b2d31", "#d5d7db", "#969aa3", "#8ab4f8", "#445168", ["#6b5d1f", "#35582f", "#2b506e", "#6b3547", "#51407a"])
+        make_theme("Night", true, "#000000", "#b8b8b8", "#7a7a7a", "#7aa7e8", "#30405c", ["#574a12", "#264a21", "#1d405c", "#572737", "#40305f"])
+    ]
+}
+
+/// The theme the settings name. The reader's own win over built-in ones, and an unknown name gives Paper.
+pub fn Settings.current_theme(s: Settings) -> Theme {
+    for t in s.themes { if t.name == s.theme { return t.clone() } }
+    let all = built_in_themes()
+    for t in all { if t.name == s.theme { return t.clone() } }
+    all[0].clone()
+}

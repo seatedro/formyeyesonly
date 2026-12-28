@@ -1,0 +1,466 @@
+/// Opening an EPUB: its archive, package file, reading order and table of contents.
+namespace book
+
+/// How much a book may ask for. The archive's own figures are checked before anything is unpacked, and
+/// again while unpacking.
+priv const LIMITS: zip.Options = zip.Options {
+    max_entries: 50_000
+    max_archive_bytes: 1_073_741_824
+    max_entry_bytes: 134_217_728
+    max_inflated_bytes: 2_147_483_648
+    max_inflate_bytes: 134_217_728
+}
+/// The most markup or CSS read from one file.
+priv const MAX_TEXT_BYTES: u64 = 33_554_432
+/// The most metadata lines read, and the most images measured, in one book.
+priv const MAX_METADATA: u64 = 4_000
+priv const MAX_IMAGES: u64 = 10_000
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Person {
+    pub name: str
+    /// Such as "Tolstoy, Leo", or "".
+    pub sort_name: str
+    /// A MARC relator code such as "aut" or "trl", or "".
+    pub role: str
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Metadata {
+    pub title: str
+    pub subtitle: str
+    pub authors: Vec<Person>
+    pub contributors: Vec<Person>
+    pub languages: Vec<str>
+    pub identifier: str
+    pub publisher: str
+    pub published: str
+    pub modified: str
+    pub description: str
+    pub rights: str
+    pub subjects: Vec<str>
+    pub series: str
+    pub series_index: str
+}
+
+/// One file of the reading order.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Section {
+    /// Its path in the archive. Positions in the text refer to it.
+    pub path: str
+    pub media_type: str
+    /// False for parts a reader only reaches by a link, such as answers.
+    pub linear: bool
+    /// Its size unpacked, as a cheap guess at its length.
+    pub bytes: u64
+}
+
+/// One line of the table of contents.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Entry {
+    pub title: str
+    pub depth: u32
+    /// The index in the reading order, or -1 if the entry only groups others.
+    pub section: i32
+    pub fragment: str
+}
+
+/// What says that two files are the same book.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Identity {
+    /// The identifier the publisher gave it. It can be missing or shared by different editions.
+    pub identifier: str
+    /// BLAKE3 of the file, in hex.
+    pub hash: str
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Info {
+    pub epub_version: str
+    pub identity: Identity
+    pub metadata: Metadata
+    /// The path of the cover image, or "".
+    pub cover: str
+    pub sections: Vec<Section>
+    pub contents: Vec<Entry>
+    /// Pages with a fixed design, such as comics. They can be opened, but only as flowing text.
+    pub fixed_layout: bool
+    pub right_to_left: bool
+}
+
+priv struct ImageSize { path: str, width: u32, height: u32 }
+
+pub struct Book {
+    pub info: Info
+    priv archive: zip.Archive
+    priv image_sizes: Vec<ImageSize>
+}
+
+priv struct Item { id: str, path: str, media_type: str, properties: str, fallback: str }
+
+priv fn from_zip(e: zip.Error) -> BookError {
+    match e {
+        .TooManyEntries { .. } | .ArchiveTooLarge { .. } | .EntryTooLarge { .. } | .AggregateTooLarge { .. } | .InflatedTooLarge { .. } => .TooLarge
+        .Unsupported { feature } => if feature is .Encrypted { .Protected } else { .Damaged { reason: "$e" } }
+        _ => .Damaged { reason: "$e" }
+    }
+}
+
+priv fn find_entry(archive: zip.Archive, path: str) -> Option<u64> {
+    if archive.find(path) is .Some(i) { return .Some(i) }
+    // Some books were packed on systems that ignore case.
+    let want = lower(path)
+    let entries = archive.entries()
+    for i in 0..entries.len() {
+        if entries[i].path.len() == want.len() && lower(entries[i].path) == want { return .Some(i) }
+    }
+    .None
+}
+
+priv fn fetch(archive: zip.Archive, path: str) -> Vec<u8> fails { BookError } {
+    let .Some(at) = find_entry(archive, path) else { fail BookError.Missing { path: path.clone() } }
+    try { archive.bytes_at(at, LIMITS)? } catch { e => fail from_zip(e) }
+}
+
+priv fn fetch_text(archive: zip.Archive, path: str) -> str fails { BookError } {
+    let bytes = fetch(archive, path)?
+    if bytes.len() > MAX_TEXT_BYTES { fail BookError.TooLarge }
+    decode_text(bytes)
+}
+
+/// Fails if anything but fonts is encrypted. Fonts are only scrambled, by two published schemes.
+priv fn check_protection(archive: zip.Archive) fails { BookError } {
+    if archive.find("META-INF/encryption.xml") is .None { return }
+    let d = Dom.parse(fetch_text(archive, "META-INF/encryption.xml")?, .Xml)?
+    for id in 1..d.nodes.len().to_u32() {
+        if d.name(id) != "EncryptedData" { continue }
+        let scheme = if d.find(id, "EncryptionMethod") is .Some(m) { d.attr_or(m, "algorithm") } else { "" }
+        if scheme != "http://www.idpf.org/2008/embedding" && scheme != "http://ns.adobe.com/pdf/enc#RC" { fail BookError.Protected }
+    }
+}
+
+priv fn package_path(archive: zip.Archive) -> str fails { BookError } {
+    if archive.find("META-INF/container.xml") is .Some(_) {
+        let d = Dom.parse(fetch_text(archive, "META-INF/container.xml")?, .Xml)?
+        for id in 1..d.nodes.len().to_u32() {
+            if d.name(id) == "rootfile" {
+                if resolve_path("", d.attr_or(id, "full-path")) is .Some(path) { return path }
+            }
+        }
+    }
+    for e in archive.entries() {
+        if lower(e.path).ends_with(".opf") { return e.path.clone() }
+    }
+    fail BookError.NotAnEpub
+}
+
+/// Reads a whole EPUB file. `file` is only read.
+pub fn Book.open(file: [u8]) -> Book fails { BookError } {
+    if file.len() < 4 || file[0] != 'P' || file[1] != 'K' { fail BookError.NotAnEpub }
+    let archive = try { zip.Archive.from_bytes_with(file, LIMITS)? } catch { e => fail from_zip(e) }
+    check_protection(archive)?
+    let opf = package_path(archive)?
+    let d = Dom.parse(fetch_text(archive, opf)?, .Xml)?
+    let .Some(package) = d.find(0, "package") else { fail BookError.NotAnEpub }
+
+    let items: Vec<Item> = []
+    let by_id = Names.new()
+    if d.child(package, "manifest") is .Some(manifest) {
+        for at in d.children(manifest) {
+            if d.name(at) != "item" { continue }
+            let path = resolve_path(opf, d.attr_or(at, "href")) ?? continue
+            by_id.add(d.attr_or(at, "id"), items.len().to_u32())
+            items.push(Item {
+                id: d.attr_or(at, "id")
+                path
+                media_type: lower(d.attr_or(at, "media-type").trim())
+                properties: d.attr_or(at, "properties")
+                fallback: d.attr_or(at, "fallback")
+            })
+        }
+    }
+    by_id.seal()
+
+    let sections: Vec<Section> = []
+    let ncx_id = ""
+    let right_to_left = false
+    if d.child(package, "spine") is .Some(spine) {
+        ncx_id = d.attr_or(spine, "toc")
+        right_to_left = d.attr_or(spine, "page-progression-direction") == "rtl"
+        for at in d.children(spine) {
+            if d.name(at) != "itemref" { continue }
+            let i = by_id.find(d.attr_or(at, "idref")) ?? continue
+            let item = readable(items, by_id, i) ?? continue
+            let entry = find_entry(archive, items[item.to_u64()].path) ?? continue
+            sections.push(Section {
+                path: items[item.to_u64()].path.clone()
+                media_type: items[item.to_u64()].media_type.clone()
+                linear: d.attr_or(at, "linear") != "no"
+                bytes: archive.entries()[entry].uncompressed_size
+            })
+        }
+    }
+    if sections.len() == 0 { fail BookError.Damaged { reason: "nothing to read" } }
+
+    let metadata = read_metadata(d, package)
+    let fixed_layout = false
+    for at in 1..d.nodes.len().to_u32() {
+        if d.name(at) == "meta" && d.attr_or(at, "property") == "rendition:layout" && d.text_of(at) == "pre-paginated" { fixed_layout = true }
+    }
+    let cover = find_cover(d, package, items, by_id)
+    let contents = read_contents(archive, items, by_id, ncx_id, sections)
+    Book {
+        info: Info {
+            epub_version: d.attr_or(package, "version")
+            identity: Identity { identifier: metadata.identifier.clone(), hash: hex(std.hash.blake3(file)) }
+            metadata
+            cover
+            sections
+            contents
+            fixed_layout
+            right_to_left
+        }
+        archive
+        image_sizes: []
+    }
+}
+
+priv fn hex(bytes: [u8; 32]) -> str {
+    let out = ""
+    for b in bytes {
+        for digit in [b / 16, b % 16] { out.push_byte(if digit < 10 { '0' + digit } else { 'a' + digit - 10 }) }
+    }
+    out
+}
+
+priv fn is_markup(media_type: str) -> bool {
+    media_type == "application/xhtml+xml" || media_type == "text/html" || media_type == "application/x-dtbook+xml" || media_type == "text/x-oeb1-document" || media_type == ""
+}
+
+/// Follows `fallback` until something this library can show.
+priv fn readable(items: Vec<Item>, by_id: Names, start: u32) -> Option<u32> {
+    let i = start
+    for _ in 0..8 {
+        let item = items[i.to_u64()]
+        if is_markup(item.media_type) || (item.media_type.starts_with("image/") && item.fallback == "") { return .Some(i) }
+        i = by_id.find(item.fallback)?
+    }
+    .None
+}
+
+/// A `<meta refines="#id" property="...">` line.
+priv struct Refinement { id: str, property: str, value: str }
+
+priv fn refined(all: Vec<Refinement>, id: str, property: str) -> str {
+    if id == "" { return "" }
+    for r in all { if r.id == id && r.property == property { return r.value.clone() } }
+    ""
+}
+
+priv fn read_metadata(d: Dom, package: u32) -> Metadata {
+    let m = Metadata {
+        title: "", subtitle: "", authors: [], contributors: [], languages: [], identifier: "", publisher: "", published: "", modified: ""
+        description: "", rights: "", subjects: [], series: "", series_index: ""
+    }
+    let .Some(parent) = d.child(package, "metadata") else { return m }
+    // EPUB 2 may wrap the Dublin Core elements once more.
+    let nodes = d.children(parent)
+    if d.child(parent, "dc-metadata") is .Some(inner) { for at in d.children(inner) { nodes.push(at) } }
+    let unique = d.attr_or(package, "unique-identifier")
+    nodes.truncate(MAX_METADATA)
+    let refinements: Vec<Refinement> = []
+    for at in nodes {
+        let id = d.attr_or(at, "refines")
+        if d.name(at) == "meta" && id.starts_with("#") {
+            refinements.push(Refinement { id: id[1..id.len()].clone(), property: d.attr_or(at, "property"), value: d.text_of(at) })
+        }
+    }
+    for at in nodes {
+        let id = d.attr_or(at, "id")
+        match d.name(at) {
+            "title" => {
+                let kind = refined(refinements, id, "title-type")
+                if kind == "subtitle" { m.subtitle = d.text_of(at) }
+                else if m.title == "" || kind == "main" { m.title = d.text_of(at) }
+            }
+            "creator" | "contributor" => {
+                let role = d.attr_or(at, "opf:role")
+                let sort_name = d.attr_or(at, "opf:file-as")
+                if role == "" { role = refined(refinements, id, "role") }
+                if sort_name == "" { sort_name = refined(refinements, id, "file-as") }
+                let person = Person { name: d.text_of(at), sort_name, role }
+                if person.name == "" { continue }
+                if d.name(at) == "creator" { m.authors.push(person) } else { m.contributors.push(person) }
+            }
+            "language" => m.languages.push(d.text_of(at))
+            "identifier" => { if m.identifier == "" || id == unique { m.identifier = d.text_of(at) } }
+            "publisher" => { m.publisher = d.text_of(at) }
+            "date" => { if m.published == "" || d.attr_or(at, "opf:event") == "publication" { m.published = d.text_of(at) } }
+            "description" => { m.description = d.text_of(at) }
+            "rights" => { m.rights = d.text_of(at) }
+            "subject" => m.subjects.push(d.text_of(at))
+            "meta" => {
+                match d.attr_or(at, "property") {
+                    "dcterms:modified" => { m.modified = d.text_of(at) }
+                    "belongs-to-collection" => {
+                        if m.series == "" && refined(refinements, id, "collection-type") != "set" {
+                            m.series = d.text_of(at)
+                            m.series_index = refined(refinements, id, "group-position")
+                        }
+                    }
+                    _ => {}
+                }
+                match d.attr_or(at, "name") {
+                    "calibre:series" => { m.series = d.attr_or(at, "content") }
+                    "calibre:series_index" => { m.series_index = d.attr_or(at, "content") }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    m
+}
+
+priv fn find_cover(d: Dom, package: u32, items: Vec<Item>, by_id: Names) -> str {
+    for item in items { if has_word(item.properties, "cover-image") { return item.path.clone() } }
+    if d.child(package, "metadata") is .Some(m) {
+        for at in d.children(m) {
+            if d.name(at) != "meta" || d.attr_or(at, "name") != "cover" { continue }
+            if by_id.find(d.attr_or(at, "content")) is .Some(i) {
+                if items[i.to_u64()].media_type.starts_with("image/") { return items[i.to_u64()].path.clone() }
+            }
+        }
+    }
+    for item in items {
+        if item.media_type.starts_with("image/") && lower(item.id).contains("cover") { return item.path.clone() }
+    }
+    ""
+}
+
+/// Reads the EPUB 3 navigation file, or the NCX of EPUB 2. A broken one counts as none.
+priv fn read_contents(archive: zip.Archive, items: Vec<Item>, by_id: Names, ncx_id: str, sections: Vec<Section>) -> Vec<Entry> {
+    let by_path = Names.new()
+    for i in 0..sections.len() { by_path.add(sections[i].path, i.to_u32()) }
+    by_path.seal()
+    let out: Vec<Entry> = []
+    for item in items {
+        if !has_word(item.properties, "nav") { continue }
+        try {
+            let d = Dom.parse(fetch_text(archive, item.path)?, .Xhtml)?
+            let nav: Option<u32> = .None
+            for id in 1..d.nodes.len().to_u32() {
+                if d.name(id) == "nav" && (nav is .None || d.attr_has(id, "epub:type", "toc")) { nav = .Some(id) }
+                if d.name(id) == "nav" && d.attr_has(id, "epub:type", "toc") { break }
+            }
+            if nav is .Some(n) { if d.find(n, "ol") is .Some(list) { read_nav(d, list, 0, item.path, by_path, mut out) } }
+        } catch { _ => out.clear() }
+        if out.len() > 0 { return out }
+    }
+    let ncx = by_id.find(ncx_id)
+    if ncx is .None {
+        for i in 0..items.len() { if items[i].media_type == "application/x-dtbncx+xml" { ncx = .Some(i.to_u32()); break } }
+    }
+    if ncx is .Some(i) {
+        let path = items[i.to_u64()].path.clone()
+        try {
+            let d = Dom.parse(fetch_text(archive, path)?, .Xml)?
+            if d.find(0, "navMap") is .Some(map) { read_ncx(d, map, 0, path, by_path, mut out) }
+        } catch { _ => out.clear() }
+    }
+    out
+}
+
+priv fn entry_for(title: str, depth: u32, href: str, base: str, by_path: Names) -> Entry {
+    if href != "" {
+        if resolve(base, href) is .Inside { path, fragment } {
+            if by_path.find(path) is .Some(i) { return Entry { title: title.clone(), depth, section: i.to_i32(), fragment: fragment.clone() } }
+        }
+    }
+    Entry { title: title.clone(), depth, section: -1, fragment: "" }
+}
+
+priv fn read_nav(d: Dom, list: u32, depth: u32, base: str, by_path: Names, mut out: Vec<Entry>) {
+    for li in d.children(list) {
+        if d.name(li) != "li" { continue }
+        for at in d.children(li) {
+            if d.name(at) == "ol" {
+                read_nav(d, at, depth + 1, base, by_path, mut out)
+            } else if d.name(at) == "a" || d.name(at) == "span" {
+                out.push(entry_for(d.text_of(at), depth, d.attr_or(at, "href"), base, by_path))
+            }
+        }
+    }
+}
+
+priv fn read_ncx(d: Dom, parent: u32, depth: u32, base: str, by_path: Names, mut out: Vec<Entry>) {
+    for point in d.children(parent) {
+        if d.name(point) != "navPoint" { continue }
+        let title = if d.child(point, "navLabel") is .Some(l) { d.text_of(l) } else { "" }
+        let href = if d.child(point, "content") is .Some(c) { d.attr_or(c, "src") } else { "" }
+        out.push(entry_for(title, depth, href, base, by_path))
+        read_ncx(d, point, depth + 1, base, by_path, mut out)
+    }
+}
+
+/// The unpacked bytes of a file in the book, such as an image.
+pub fn Book.resource(b: Book, path: str) -> Vec<u8> fails { BookError } { fetch(b.archive, path)? }
+
+/// The text of a markup or CSS file.
+pub fn Book.text(b: Book, path: str) -> str fails { BookError } { fetch_text(b.archive, path)? }
+
+/// The size of an image in pixels, or (0, 0) if it can't be read.
+pub fn Book.image_size(mut b: Book, path: str) -> (u32, u32) {
+    for s in b.image_sizes { if s.path == path { return (s.width, s.height) } }
+    if b.image_sizes.len() >= MAX_IMAGES { return (0, 0) }
+    let bytes = try { fetch(b.archive, path)? } catch { _ => Vec.new<u8>() }
+    let size = match image.probe(bytes, image.Caps { max_pixels: 268_435_456 }) {
+        .Some(h) => (h.w, h.h)
+        .None => svg_size(bytes)
+    }
+    b.image_sizes.push(ImageSize { path: path.clone(), width: size.0, height: size.1 })
+    size
+}
+
+/// The index in the reading order of the file `path`.
+pub fn Book.section_of(b: Book, path: str) -> Option<u64> {
+    for i in 0..b.info.sections.len() { if b.info.sections[i].path == path { return .Some(i) } }
+    .None
+}
+
+/// How far into the book a place is, from 0 to 1. `part` is how far into the section it is.
+pub fn Book.progress(b: Book, section: u64, part: f64) -> f64 {
+    let before: u64 = 0
+    let all: u64 = 0
+    for i in 0..b.info.sections.len() {
+        if i < section { before += b.info.sections[i].bytes }
+        all += b.info.sections[i].bytes
+    }
+    if all == 0 || section >= b.info.sections.len() { return 0.0 }
+    let here = b.info.sections[section].bytes.to_f64() * std.num.clamp(part, 0.0, 1.0)
+    std.num.min((before.to_f64() + here) / all.to_f64(), 1.0)
+}
+
+priv fn svg_size(bytes: [u8]) -> (u32, u32) {
+    let head = decode_text(bytes[0..std.num.min(bytes.len(), 4096)])
+    if !head.contains("<svg") { return (0, 0) }
+    let d = Dom.parse(head, .Xhtml) catch { _ => return (0, 0) }
+    let .Some(svg) = d.find(0, "svg") else { return (0, 0) }
+    svg_box(d, svg)
+}
+
+priv fn svg_box(d: Dom, svg: u32) -> (u32, u32) {
+    let w = pixels(d.attr_or(svg, "width"))
+    let h = pixels(d.attr_or(svg, "height"))
+    if w > 0 && h > 0 { return (w, h) }
+    let sides: Vec<u32> = []
+    for n in d.attr_or(svg, "viewbox").replace(",", " ").split(" ") { if n != "" { sides.push(pixels(n)) } }
+    if sides.len() == 4 { (sides[2], sides[3]) } else { (0, 0) }
+}
+
+/// A plain or `px` number, or 0.
+priv fn pixels(s: str) -> u32 {
+    let t = s.trim()
+    let n = if t.ends_with("px") { t[0..t.len() - 2].clone() } else { t }
+    std.num.clamp(std.num.parse_f64(n) ?? 0.0, 0.0, 100000.0).to_u32()
+}

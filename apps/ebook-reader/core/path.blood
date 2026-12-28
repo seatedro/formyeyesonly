@@ -1,0 +1,123 @@
+/// Paths inside a book. They name entries of the archive and never touch the disk.
+namespace book
+
+/// Where a link in a book points.
+@derive(std.Eq, std.Show)
+pub enum Target {
+    /// Another place in this book: an archive path, and the id after `#` or "".
+    Inside { path: str, fragment: str }
+    /// A web or mail address, for the app to offer to the reader. Nothing here opens it.
+    Web { url: str }
+    /// Anything else: scripts, local files, and data written into the link.
+    Refused
+}
+
+priv fn hex_digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+priv fn percent_decode(s: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] == '%' && i + 2 < s.len() {
+            if hex_digit(s[i + 1]) is .Some(hi) {
+                if hex_digit(s[i + 2]) is .Some(lo) {
+                    out.push_byte(hi * 16 + lo)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        out.push_byte(s[i])
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The scheme of an absolute address in lower case, or "".
+priv fn scheme_of(href: str) -> str {
+    let b: [u8] = href
+    for i in 0..b.len() {
+        let c = b[i]
+        if c == ':' { return lower(href[0..i]) }
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        let other = (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'
+        if !letter && !(other && i > 0) { return "" }
+    }
+    ""
+}
+
+/// Joins `relative` to the folder of `base`. As in a web address, `..` stops at the top of the book, so
+/// the result never holds one. `.None` if nothing is left.
+pub fn resolve_path(base: str, relative: str) -> Option<str> {
+    let decoded = percent_decode(relative)
+    if decoded.contains("\\") || decoded.contains("\0") { return .None }
+    let parts: Vec<str> = []
+    if !decoded.starts_with("/") {
+        parts = base.split("/")
+        let _ = parts.try_pop()
+    }
+    for part in decoded.split("/") {
+        if part == "" || part == "." { continue }
+        if part == ".." {
+            let _ = parts.try_pop()
+        } else {
+            parts.push(part.clone())
+        }
+    }
+    if parts.len() == 0 { return .None }
+    .Some(std.text.join(parts, "/"))
+}
+
+/// Resolves an `href` or `src` written in the file `base`.
+pub fn resolve(base: str, href: str) -> Target {
+    let link = href.trim()
+    let scheme = scheme_of(link)
+    if scheme != "" {
+        if scheme == "http" || scheme == "https" || scheme == "mailto" { return .Web { url: link } }
+        return .Refused
+    }
+    if link.starts_with("//") { return .Refused }
+    let b: [u8] = link
+    let hash = std.bytes.find_byte(b, 0, b.len(), '#')
+    let fragment = if hash < b.len() { percent_decode(b[hash + 1..]) } else { "" }
+    let query = std.bytes.find_byte(b, 0, hash, '?')
+    if query == 0 { return .Inside { path: base.clone(), fragment } }
+    match resolve_path(base, link[0..query]) {
+        .Some(path) => .Inside { path, fragment }
+        .None => .Refused
+    }
+}
+
+/// ASCII lower case, which is all that names in markup and CSS need.
+priv fn lower(s: str) -> str {
+    let b: [u8] = s
+    let out = std.text.with_capacity(b.len())
+    let from: u64 = 0
+    for i in 0..b.len() {
+        if b[i] >= 'A' && b[i] <= 'Z' {
+            out.push(s[from..i])
+            out.push_byte(b[i] + 32)
+            from = i + 1
+        }
+    }
+    out.push(s[from..b.len()])
+    out
+}
+
+/// Whether the space-separated list `words` holds `word`.
+priv fn has_word(words: str, word: str) -> bool {
+    let b: [u8] = words
+    let i: u64 = 0
+    while i < b.len() {
+        while i < b.len() && std.bytes.is_space(b[i]) { i += 1 }
+        let from = i
+        while i < b.len() && !std.bytes.is_space(b[i]) { i += 1 }
+        if i > from && std.bytes.eq(b[from..i], word) { return true }
+    }
+    false
+}
