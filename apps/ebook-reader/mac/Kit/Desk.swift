@@ -33,9 +33,11 @@ final class Desk {
         let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         store = try Store(root: fixture.map { URL(fileURLWithPath: $0) } ?? support.appendingPathComponent("ro.seated.shiori"))
         notice = store.warning
-        if isolated, let path = ProcessInfo.processInfo.environment["SHIORI_SAMPLE"] {
-            let sample = try Publication(URL(fileURLWithPath: path))
-            try store.add(sample.bytes, info: sample.info, cover: sample.cover.flatMap(jpeg), fallback: "Sample")
+        if isolated, let paths = ProcessInfo.processInfo.environment["SHIORI_SAMPLE"] {
+            for path in paths.split(separator: ":") {
+                let sample = try Publication(URL(fileURLWithPath: String(path)))
+                try store.add(sample.bytes, info: sample.info, cover: sample.cover.flatMap(jpeg), fallback: "Sample")
+            }
         }
         #if os(macOS)
         if !isolated {
@@ -142,7 +144,7 @@ final class Desk {
     func perform(_ req: Request) -> Snapshot {
         var result = Snapshot()
         #if os(macOS)
-        result.dark = NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        result.dark = isolated ? ProcessInfo.processInfo.environment["SHIORI_DARK"] != nil : NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         #endif
         do {
             switch req.action {
@@ -163,6 +165,9 @@ final class Desk {
                 try store.edit(req.action, id: req.id, value: req.value)
             case "original": try store.change(req.id) { $0.prefersOwn = !($0.prefersOwn ?? false) }
             case "again": enqueue(req.id)
+            case "settle":
+                // Pictures wait for what a reader would see a moment later.
+                for _ in 0..<500 where isolated && reader.map({ $0.state.searching != 0 || $0.state.book_pages == 0 }) == true { usleep(10_000) }
             default: break
             }
             try reader?.execute(req, native: native)

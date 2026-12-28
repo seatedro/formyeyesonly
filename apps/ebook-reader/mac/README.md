@@ -15,7 +15,7 @@ apps/ebook-reader/mac/tests/run.sh
 apps/ebook-reader/scripts/build-mac.sh
 ```
 
-The last command builds `apps/ebook-reader/build/Shiori.app` with a local ad hoc signature. It does not open the app or install anything. `apps/ebook-reader/scripts/pictures-mac.sh` separately runs Quark's headless renderer over the repo's synthetic sample, with a throwaway library and networking disabled. It writes the library, Paper and Night views under `apps/ebook-reader/build/pictures/`. It needs Metal. Never point the test root at a personal library.
+The last command builds `apps/ebook-reader/build/Shiori.app` with a local ad hoc signature. It does not open the app or install anything. `apps/ebook-reader/scripts/pictures-mac.sh` separately runs Quark's headless renderer over the repo's synthetic sample and any books from `scripts/fetch-books.sh`, with a throwaway library and networking disabled. It writes the library and reader views under `apps/ebook-reader/build/pictures/`, and again with the dark library in `dark/`. It needs Metal. Never point the test root at a personal library.
 
 On Linux, use Blood 0.0.24, Swift 6.1+ and `zip`. Run through `mac/tests/run.sh` above, plus `blood test book` and `blood build shiori.main --emit ir -o /tmp/shiori-ir`. The harness uses neither fonts nor a GPU; only Apple builds exercise the native bridge and page textures.
 

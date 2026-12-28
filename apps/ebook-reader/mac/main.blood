@@ -21,6 +21,11 @@ pub fn work(mut app: Desk) -> Option<Msg> needs { Kit } {
     .Some(.Received(move result))
 }
 
+/// A press or release of the mouse on the page.
+priv fn point(kind: quark.ui.PointerKind) -> Msg {
+    .Pointer(quark.ui.PointerEvent { kind, x: 300.0, y: 240.0, width: 1180.0, height: 694.0, mods: ui.Mods {} })
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, quark.app.MacWindow, Kit, Pages } {
         let options = quark.app.WindowOptions { title: "Shiori", width: 1180.0, height: 800.0, min_width: 840.0, min_height: 600.0, fonts: [(ui.FACE_USER, "Iowan Old Style")], theme: library_theme(false) }
@@ -33,11 +38,27 @@ pub fn main() -> u8 {
             let first = o.adapter.app.data.cards[0].id.clone()
             o.act(.Do("open", first.clone()))
             o.work { mut app => work(mut app) }
-            if !o.adapter.app.data.reading || !o.picture(std.path.join(to, "paper.png")) { return 6 }
-            o.act(.Do("panel", "Appearance"))
-            o.act(.Do("setting", "Night"))
-            o.work { mut app => work(mut app) }
-            if !o.picture(std.path.join(to, "night.png")) { return 7 }
+            if !o.adapter.app.data.reading { return 6 }
+            let shots: Vec<(str, Vec<Msg>)> = [
+                ("paper", [])
+                ("spread", [.Slide("seek", 0.31)])
+                ("selection", [point(.Down { button: .Left, clicks: 3 }), point(.Up { button: .Left })])
+                ("notes", [.Do("highlight", "1"), .Do("panel", "Notes")])
+                ("contents", [.Do("panel", "Contents")])
+                ("search", [.Do("panel", "Search"), .Typed("search", "the")])
+                ("sepia", [.Do("panel", ""), .Do("setting", "Sepia")])
+                ("night", [.Do("panel", "Appearance"), .Do("setting", "Night")])
+                ("scroll", [.Do("panel", ""), .Do("setting", "Scroll")])
+            ]
+            for shot in move shots {
+                for step in move shot.1 {
+                    o.act(move step)
+                    o.work { mut app => work(mut app) }
+                }
+                o.act(.Do("settle", ""))
+                o.work { mut app => work(mut app) }
+                if !o.picture(std.path.join(to, "${shot.0}.png")) { return 7 }
+            }
             o.act(.Do("quit", ""))
             o.work { mut app => work(mut app) }
             return 0
