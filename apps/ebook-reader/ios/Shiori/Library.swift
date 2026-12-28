@@ -130,10 +130,11 @@ final class Library {
         guard !looking else { return }
         looking = true
         defer { looking = false }
-        while let item = items.first(where: { $0.checked == nil }) {
+        var failed = Set<String>()
+        while failed.count < 3, let item = items.first(where: { $0.checked == nil && !failed.contains($0.id) }) {
             let own = await Task.detached(priority: .utility) { Library.ownDetails(item) }.value
             do {
-                let match = try await OpenLibrary.look(title: item.title, author: item.author, isbn: own.isbn)
+                let match = try await OpenLibrary.look(title: item.title, author: item.author, isbn: own.isbn, language: own.language)
                 var details = match?.details
                 if let number = match?.cover, let data = try? await OpenLibrary.cover(number) {
                     details?.cover = await Task.detached(priority: .utility) { Library.keepCover(data, for: item) }.value
@@ -147,8 +148,8 @@ final class Library {
                     }
                 }
             } catch {
-                // No connection, or the site is busy: it is asked again another time.
-                return
+                // No connection, or the site is busy: the book stays as it is and is asked about another time.
+                failed.insert(item.id)
             }
         }
     }
@@ -158,12 +159,12 @@ final class Library {
         return name.isEmpty ? (nil, nil) : (name, Double(info.metadata.seriesIndex))
     }
 
-    nonisolated private static func ownDetails(_ item: LibraryItem) -> (isbn: String?, series: String?, number: Double?) {
-        guard let info = try? Book(url: item.file).info else { return (nil, nil, nil) }
+    nonisolated private static func ownDetails(_ item: LibraryItem) -> (isbn: String?, language: String, series: String?, number: Double?) {
+        guard let info = try? Book(url: item.file).info else { return (nil, "en", nil, nil) }
         let digits = info.metadata.identifier.replacingOccurrences(of: "-", with: "")
         let isbn = digits.range(of: "97[89][0-9]{10}(?![0-9])", options: .regularExpression).map { String(digits[$0]) }
         let own = series(of: info)
-        return (isbn, own.0, own.1)
+        return (isbn, String(info.metadata.languages.first?.prefix(2) ?? "en").lowercased(), own.0, own.1)
     }
 
     /// Keeps a found cover if the book has none, or only a tiny one.

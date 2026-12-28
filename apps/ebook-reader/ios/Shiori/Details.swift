@@ -27,26 +27,33 @@ enum OpenLibrary {
         var series_position: [String]?
         var cover_i: Int?
         var edition_count: Int?
+        /// The edition nearest to the language asked for.
+        var editions: Editions?
+
+        struct Editions: Decodable { var docs: [Edition] }
+        struct Edition: Decodable { var cover_i: Int? }
     }
 
     /// The match if there is a sure one. Throws only if the question couldn't be asked, so that it can be asked again.
-    static func look(title: String, author: String, isbn: String?) async throws -> Match? {
+    static func look(title: String, author: String, isbn: String?, language: String) async throws -> Match? {
         var found: Doc?
-        if let isbn { found = best(try await search(["isbn": isbn]), title: title, author: author) }
+        if let isbn { found = best(try await search(["isbn": isbn, "lang": language]), title: title, author: author) }
         let names = titles(in: title)
         if found == nil, !author.isEmpty {
             for name in names.prefix(3) where found == nil {
-                found = best(try await search(["title": name, "author": plainAuthor(author)]), title: title, author: author)
+                found = best(try await search(["title": name, "author": plainAuthor(author), "lang": language]), title: title, author: author)
             }
         }
         guard let doc = found else { return nil }
-        var details = FoundDetails(title: clean(doc.title), author: doc.author_name?.first ?? author, source: doc.key)
+        // The book's own spelling, if it was only buried among other things.
+        let spelled = names.first { key($0) == key(clean(doc.title)) && $0 != $0.uppercased() && $0 != $0.lowercased() } ?? clean(doc.title)
+        var details = FoundDetails(title: spelled, author: doc.author_name?.first ?? author, source: doc.key)
         if let series = doc.series_name?.first, !series.isEmpty {
             details.series = series
             details.number = doc.series_position?.first.flatMap { Double($0) }
         }
         details.about = try? await about(doc.key)
-        return Match(details: details, cover: doc.cover_i)
+        return Match(details: details, cover: doc.editions?.docs.first?.cover_i ?? doc.cover_i)
     }
 
     static func cover(_ number: Int) async throws -> Data {
@@ -120,7 +127,7 @@ enum OpenLibrary {
     private static func search(_ query: [String: String]) async throws -> [Doc] {
         var url = URLComponents(string: "https://openlibrary.org/search.json")!
         url.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
-            + [URLQueryItem(name: "fields", value: "key,title,author_name,series_name,series_position,cover_i,edition_count"), URLQueryItem(name: "limit", value: "5")]
+            + [URLQueryItem(name: "fields", value: "key,title,author_name,series_name,series_position,cover_i,edition_count,editions,editions.cover_i"), URLQueryItem(name: "limit", value: "5")]
         return try JSONDecoder().decode(Answer.self, from: try await get(url.url!)).docs
     }
 

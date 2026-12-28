@@ -24,10 +24,9 @@ struct Series: Identifiable {
     }
 
     var status: String {
-        if books.allSatisfy(\.finished) { return "Finished" }
-        let current = current
-        guard let n = current.number else { return "\(books.count) books" }
-        return current.opened == nil ? "Start with book \(numeral(n))" : "Reading book \(numeral(n))"
+        if books.allSatisfy(\.finished) { return "\(books.count) books, finished" }
+        guard current.opened != nil, let n = current.number else { return "\(books.count) books" }
+        return "\(books.count) books, on book \(numeral(n))"
     }
 }
 
@@ -69,25 +68,21 @@ struct SeriesStack: View {
             Color.clear.aspectRatio(2 / 3, contentMode: .fit).overlay {
                 GeometryReader { g in
                     ForEach(Array(books.enumerated().reversed()), id: \.element.id) { i, item in
-                        let scale = 0.86 - 0.07 * Double(i)
+                        // The front one stands at the bottom left, and the others show behind it up to the top right.
+                        let step = 0.06, scale = 1 - step * Double(books.count - 1)
                         Cover(item: item)
                             .frame(width: g.size.width * scale)
-                            .brightness(-0.05 * Double(i))
-                            .position(x: g.size.width * (scale / 2 + 0.105 * Double(i)), y: g.size.height * (1 - 0.86 / 2))
+                            .brightness(-0.06 * Double(i))
+                            .position(x: g.size.width * (scale / 2 + step * Double(i)), y: g.size.height * (1 - scale / 2 - step * Double(i)))
                     }
                 }
             }
             Text(series.name).font(.system(.callout, design: .serif, weight: .medium)).lineLimit(2).multilineTextAlignment(.leading).padding(.top, 14)
-            HStack(spacing: 6) {
-                Text(series.status).lineLimit(1)
-                Spacer(minLength: 0)
-                Text("\(series.books.count) books").lineLimit(1).opacity(series.current.number == nil ? 0 : 1)
-            }
-            .font(.footnote).foregroundStyle(.secondary).padding(.top, 3)
+            Text(series.status).lineLimit(1).font(.footnote).foregroundStyle(.secondary).padding(.top, 3)
         }
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(series.name), series, \(series.books.count) books, \(series.status)")
+        .accessibilityLabel("\(series.name), series, \(series.status)")
     }
 
     private var behind: [LibraryItem] {

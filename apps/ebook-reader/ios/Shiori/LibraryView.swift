@@ -223,6 +223,7 @@ private struct ClothCover: View {
                 Spacer(minLength: 0)
                 Text(author).font(.system(size: 6.5 * unit, weight: .medium)).opacity(0.75).lineLimit(2)
             }
+            .multilineTextAlignment(.leading)
             .foregroundStyle(Color(argb: 0xfff2efe8))
             .padding(EdgeInsets(top: 14 * unit, leading: 13 * unit, bottom: 12 * unit, trailing: 20 * unit))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
