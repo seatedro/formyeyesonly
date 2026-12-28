@@ -131,7 +131,9 @@ final class ReaderModel {
         let starts = book.info.contents.filter { $0.section == page.section }.map { $0.fragment.isEmpty ? 0 : page.chapter.offset(ofID: $0.fragment) ?? 0 }
         opensChapter = page.index == 0 || starts.contains { page.range.contains($0) }
         let end = starts.filter { $0 >= page.range.upperBound }.min() ?? page.chapter.length
-        minutesLeft = Int((Double(end - page.range.lowerBound) / 1350).rounded(.up))
+        let start = starts.filter { $0 < page.range.upperBound }.max() ?? 0
+        // Title pages and the like are no chapters to be timed.
+        minutesLeft = end - start < 2700 ? 0 : max(Int((Double(end - page.range.lowerBound) / 1350).rounded(.up)), 1)
     }
 
     // Showing pages

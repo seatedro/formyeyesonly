@@ -121,7 +121,7 @@ struct ReaderView: View {
             Text(model.chapterTitle).italic().lineLimit(1).frame(maxWidth: 260).padding(.top, 8).opacity(model.opensChapter ? 0 : 1)
             Spacer()
             HStack {
-                Text(model.minutesLeft <= 1 ? "Last minute of this chapter" : "\(model.minutesLeft) min left in chapter")
+                if model.minutesLeft > 0 { Text(model.minutesLeft == 1 ? "1 min left in chapter" : "\(model.minutesLeft) min left in chapter") }
                 Spacer()
                 Text(model.progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
             }
@@ -191,7 +191,7 @@ private struct ContentsView: View {
         ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(model.item.title).font(.system(.title2, design: .serif, weight: .medium))
+                    Text(model.item.shortTitle).font(.system(.title2, design: .serif, weight: .medium))
                     Text(model.item.author).font(.subheadline).opacity(0.6)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
