@@ -169,9 +169,7 @@ priv fn declare<A: InputAction + std.Clone + std.Storable>(e: AnyElement<A>, mut
             v.rect("after", ui.Box { h: .Fixed { pt: (w.count - w.end).to_f32() * w.row_height } })
             v.end(move g)
         }
-        .Slider(s) => {
-            ui.kit.slider(mut v, name, s.label, s.value, ui.kit.SliderSpec { width: s.width }, if p.theme.light { .Light } else { .Dark }, { x => InputAction.slid<A>(s.id, x) })
-        }
+        .Slider(s) => declare_slider(s, mut v, name, p.theme)
         .TextInput(t) => {
             let c = p.theme.colors
             let style = v.style(ui.Style {
@@ -196,6 +194,37 @@ priv fn declare<A: InputAction + std.Clone + std.Storable>(e: AnyElement<A>, mut
         .Plot(p) => {
             v.canvas_static(name, ui.Size { w: p.width, h: p.height }) { mut c => paint(mut c, p) }
             v.decorative()
+        }
+    }
+}
+
+priv const THUMB: f32 = 16.0
+
+priv fn slid_by<A: InputAction>(s: Slider, by: f32) -> A { InputAction.slid<A>(s.id, std.num.clamp(s.value + by, 0.0, 1.0)) }
+
+/// Works as `ui`'s own slider does, which always fills its track with red, and takes the theme's accent.
+priv fn declare_slider<A: InputAction + std.Clone + std.Storable>(s: Slider, mut v: ui.View<A>, name: str, theme: Theme) {
+    let c = theme.colors
+    let value = std.num.clamp(s.value, 0.0, 1.0)
+    let travel = s.width - THUMB
+    v.stack(name, ui.Box { w: .Fixed { pt: s.width }, h: .Fixed { pt: 24.0 } }) { mut v =>
+        let clear = v.style(ui.Style { font: ui.Font.sized(0.0, ui.FACE_REGULAR), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.button_box("action", s.label, .Fill, .Fill, clear, slid_by<A>(s, 0.01))
+        v.describe_u64(0u8, std.f32.round(value * 100.0).to_u64())
+        v.on_drag { e =>
+            if e.kind is .Cancel { return .None }
+            let next = std.num.clamp((e.x - e.rect.x - THUMB * 0.5) / travel, 0.0, 1.0)
+            if next == value { .None } else { .Some(InputAction.slid<A>(s.id, next)) }
+        }
+        for key in [(ui.KeyIn.Left, -0.01f32), (.Down, -0.01), (.Right, 0.01), (.Up, 0.01), (.PageDown, -0.1), (.PageUp, 0.1), (.Home, -1.0), (.End, 1.0)] { v.on_key(key.0, ui.Mods {}, slid_by<A>(s, key.1)) }
+        v.stack("visual", ui.Box.fill()) { mut v =>
+            v.decorative()
+            for bar in [("track", s.width, c.border), ("fill", travel * value + THUMB * 0.5, c.accent)] {
+                let ink = v.style(ui.Style { corners: .Capsule, bg: .Some(color(bar.2)) })
+                v.row("${bar.0} row", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => v.rect(bar.0, ui.Box { w: .Fixed { pt: bar.1 }, h: .Fixed { pt: 4.0 }, style: ink }) }
+            }
+            let thumb = v.style(ui.Style { corners: .Circle, bg: .Some(color(if theme.light { quark.Color.rgb(0xffffff) } else { c.text })), border_w: 1.0, border: .Some(color(c.text_muted.with_opacity(0.4))) })
+            v.row("thumb row", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: travel * value, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => v.rect("thumb", ui.Box { w: .Fixed { pt: THUMB }, h: .Fixed { pt: THUMB }, style: thumb }) }
         }
     }
 }
