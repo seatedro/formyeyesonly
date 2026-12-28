@@ -60,8 +60,20 @@ build/booktool timed BOOK.epub BOOK.sync               # every word with its tim
 
 - **Each audio file is placed by itself**, so files can be missing, in any order, or one long M4B. Runs of five words that occur once in the book show where a file belongs. The words between them are compared one by one.
 - **Nothing is guessed at length.** Every match is judged by its neighbours and dropped if too few agree. Credits, skipped passages and another translation stay unmatched. A few words missed between two sure ones get a time from those, with a confidence below 50.
+- **It says when the recording is a different one.** The summary has a verdict: "good", "loose" for another translation, or "none" for another book.
 - **Times belong to byte offsets in a chapter's text**, like highlights, so no setting or window size changes them. The file also keeps a check of each chapter's text, to notice a changed edition.
 - **The result is a file of its own**, about five bytes a word. `sync/file.blood` describes it. The EPUB and the audio are never changed.
+
+`apple/listen/Listener.swift` is the recogniser for Apple systems, on SpeechAnalyzer (macOS 26, iOS 26). It downloads no speech model and says so if one is missing. A command-line tool around it measures how well it does. It opens no window:
+
+```sh
+scripts/build-listen.sh check                     # does the code fit the SDK?
+scripts/build-listen.sh                           # leaves build/macosx/listen
+build/macosx/listen --status en-US                # is the speech model there?
+tests/listening/bench.py FIXTURES OUT --listen build/macosx/listen
+```
+
+`bench.py` says what FIXTURES holds. The recordings are not in git.
 
 Limits: numbers and titles are only spelled out in English, so "21" and "einundzwanzig" don't match by themselves. Japanese and Chinese are compared character by character and have not been tried on a real recording. Thai, Lao and Khmer don't work yet. Copy-protected audiobooks can't be used.
 
@@ -81,3 +93,4 @@ Limits: numbers and titles are only spelled out in English, so "21" and "einundz
 
 1. An app on a real iPhone. The library links for one, but has only run on a Mac and in the simulator.
 2. Timings on an iPhone.
+3. `apple/listen` against Apple's real frameworks. It has only been compiled on Linux, against stand-ins written from the documentation.
