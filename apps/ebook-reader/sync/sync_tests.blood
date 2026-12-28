@@ -196,3 +196,11 @@ test "narration in a book needs no recognition" {
     let plain = book.Book.open(book.one_chapter("<p>One.</p>", "")?)?
     assert narration_of(mut plain)? is .None
 }
+
+test "a clip without an end lasts to the end of its file" {
+    let b = book.Book.open(book.narrated("<p id='p'>One two three.</p>", "<par><text src='../text/c.xhtml#p'/><audio src='../audio/c.mp3' clipBegin='1s'/></par>")?)?
+    let .Some(s) = narration_of(mut b)? else { assert false; return }
+    let .Some(late) = s.spoken(0, 600_000) else { assert false; return }
+    assert late.known == 1 && late.until > 80_000_000
+    assert Sync.from_bytes(s.to_bytes())? == s
+}

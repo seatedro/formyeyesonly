@@ -23,7 +23,7 @@ priv fn push_plain(mut key: str, c: u32) {
     if c == 0xdf { key.push("ss"); return }
     if c >= 0xe0 && c < 0x180 {
         let plain = PLAIN.byte((c - 0xe0).to_u64())
-        if plain != '*' { key.push_byte(plain); return }
+        if plain < 128 && plain != '*' { key.push_byte(plain); return }
     }
     std.text.push_scalar(mut key, c)
 }

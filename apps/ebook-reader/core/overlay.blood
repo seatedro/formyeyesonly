@@ -79,5 +79,5 @@ priv fn clock_value(s: str) -> Option<u32> {
         }
         seconds = (try std.num.parse_f64(t)).ok()? * unit
     }
-    if seconds >= 0.0 && seconds < 4_000_000.0 { .Some((seconds * 1000.0 + 0.5).to_u32()) } else { .None }
+    if seconds >= 0.0 && seconds < 1_000_000.0 { .Some((seconds * 1000.0 + 0.5).to_u32()) } else { .None }
 }

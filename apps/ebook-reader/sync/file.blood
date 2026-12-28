@@ -79,6 +79,7 @@ pub fn Sync.to_bytes(s: Sync) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move b)
 }
 
+@derive(Copy)
 priv struct Reader { at: u64 }
 
 priv fn Reader.byte(mut r: Reader, b: [u8]) -> u8 fails { SyncError } {

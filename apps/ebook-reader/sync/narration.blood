@@ -1,6 +1,8 @@
 /// Books that bring their own narration need no speech recognition: the EPUB says when each piece is read.
 namespace sync
 
+priv const A_DAY: u32 = 86_400_000
+
 /// Reads the narration in a book, or .None if it has none. The files of the recording are named by their
 /// paths in the book, and `word` answers give the piece the book times, which is often a whole sentence.
 pub fn narration_of(mut b: book.Book) -> Option<Sync> fails { book.BookError } {
@@ -24,8 +26,9 @@ pub fn narration_of(mut b: book.Book) -> Option<Sync> fails { book.BookError } {
                 track_of.insert(c.audio.clone(), track)
             }
             // A clip without an end lasts to the end of its file, which only the app can know.
-            let to = if c.to == std.u32.MAX { c.from } else { c.to }
-            tracks[track.to_u64()].duration = std.num.max(tracks[track.to_u64()].duration, to)
+            let open = c.to == std.u32.MAX
+            let to = if open { c.from + A_DAY } else { c.to }
+            tracks[track.to_u64()].duration = std.num.max(tracks[track.to_u64()].duration, if open { c.from } else { to })
             words.push(Timed { section: i.to_u32(), start, end, track, from: c.from, to, confidence: 100 })
         }
         sections.push(Section { path: ch.path.clone(), breaks: [k.start for k in ch.blocks], text: ch.text })

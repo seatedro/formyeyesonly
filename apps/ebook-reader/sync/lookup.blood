@@ -115,7 +115,7 @@ pub fn Sync.fits(s: Sync, section: u64, text: str) -> bool {
 pub struct Coverage { pub path: str, pub sentences: u64, pub timed: u64 }
 
 /// A stretch of a file whose words are not in the book, or were not recognised.
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct Gap { pub track: u32, pub from: u32, pub to: u32 }
 
 @derive(std.Json)

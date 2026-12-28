@@ -291,7 +291,7 @@ priv fn spread(words: Vec<Word>, section: Vec<u32>, at: u64, count: u64, from: u
     let need = letters * pace_ms
     // Too little time means they were skipped, and too much that something else was said. Recognisers
     // sometimes miss whole sentences, and then the time has to fit well.
-    if count <= FEW { if room * 100 < need * 40 || room > need * 3 + 1500 { return } }
+    if count <= FEW { if room * 100 < need * 60 || room > need * 3 + 1500 { return } }
     else if room * 100 < need * 80 || room * 100 > need * 180 { return }
     let done: u64 = 0
     for k in at..at + count {
