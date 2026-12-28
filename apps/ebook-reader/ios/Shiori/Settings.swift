@@ -16,7 +16,7 @@ struct ReaderTheme: Codable, Hashable {
 struct ReaderSettings: Codable, Equatable {
     var version = 1
     var theme = "Paper"
-    var themes: [ReaderTheme] = []
+    var themes = ReaderTheme.own
     var fontFamily = ""
     var fontSize = 18.5
     var fontWeight = 400
@@ -27,7 +27,7 @@ struct ReaderSettings: Codable, Equatable {
     var paragraphIndent = 1.4
     var indentFirst = false
     var marginTop = 46.0
-    var marginBottom = 40.0
+    var marginBottom = 54.0
     var marginLeft = 26.0
     var marginRight = 26.0
     var columnWidth = 34.0
@@ -51,10 +51,24 @@ struct ReaderSettings: Codable, Equatable {
         d.keyDecodingStrategy = .convertFromSnakeCase
         guard let s = try? d.decode(ReaderSettings.self, from: json) else { return nil }
         self = s
+        // Nothing sets these yet, so they follow the app.
+        marginTop = ReaderSettings().marginTop
+        marginBottom = ReaderSettings().marginBottom
+        themes = ReaderTheme.own + s.themes.filter { t in !ReaderTheme.own.contains { $0.name == t.name } }
     }
 }
 
-let builtInThemes = ["Paper", "Sepia", "Slate", "Night"]
+let builtInThemes = ["Paper", "White", "Sepia", "Slate", "Night"]
+
+extension ReaderTheme {
+    /// Themes that this app adds to the engine's, or sets in its own way.
+    static let own = [
+        ReaderTheme(name: "Paper", dark: false, background: "#f9f5ed", text: "#2d2924", secondary: "#8f877b", link: "#80502f", selection: "#e9dcc2", highlights: ["#f5e19a", "#d3e2b6", "#c6dbe6", "#f1cbc3", "#dccfe6"]),
+        ReaderTheme(name: "White", dark: false, background: "#ffffff", text: "#1f1f21", secondary: "#8a8a8f", link: "#2f5f9e", selection: "#d3e2f7", highlights: ["#fff1a8", "#cdeec4", "#c7e3fa", "#f9d0dd", "#e0d4f7"]),
+        ReaderTheme(name: "Sepia", dark: false, background: "#eee0c6", text: "#483726", secondary: "#8b7557", link: "#8a4b1a", selection: "#dcc69c", highlights: ["#ecd082", "#c6d39a", "#bccfcd", "#e5b59d", "#d0bccd"]),
+        ReaderTheme(name: "Night", dark: true, background: "#0b0a09", text: "#bdb6ab", secondary: "#746e65", link: "#c79a6b", selection: "#403729", highlights: ["#574a12", "#2f4a24", "#254456", "#5a2f32", "#443559"]),
+    ]
+}
 
 struct ReaderFont: Identifiable {
     var name: String

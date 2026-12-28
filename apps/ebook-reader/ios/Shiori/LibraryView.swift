@@ -12,29 +12,29 @@ struct LibraryView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
-                if let current = library.items.first, current.opened != nil {
-                    Button { reading = current } label: { CurrentBook(item: current) }
+                if let current = library.items.first {
+                    Button { reading = current } label: { CurrentBook(item: current).id(current.id) }
                         .buttonStyle(Pressed())
                         .contextMenu { removeButton(current) }
                         .padding(.top, 20)
-                        .padding(.bottom, 44)
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 220), spacing: 24, alignment: .bottom)], alignment: .leading, spacing: 32) {
-                    ForEach(shelf) { item in
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 220), spacing: 26, alignment: .top)], alignment: .leading, spacing: 34) {
+                    ForEach(library.items.dropFirst()) { item in
                         Button { reading = item } label: { ShelfBook(item: item) }
                             .buttonStyle(Pressed())
                             .contextMenu { removeButton(item) }
                     }
                 }
-                .padding(.top, library.items.first?.opened == nil ? 20 : 0)
+                .padding(.top, 52)
             }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 48)
+            .padding(.horizontal, 26)
+            .padding(.bottom, 56)
+            .background(alignment: .top) { if let current = library.items.first { Glow(item: current).id(current.id) } }
         }
         .scrollBounceBehavior(.basedOnSize)
         .background(Color("Shelf"))
         .overlay { if library.items.isEmpty && !library.importing { empty } }
-        .fileImporter(isPresented: $choosing, allowedContentTypes: [.epub], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $choosing, allowedContentTypes: Library.types, allowsMultipleSelection: true) { result in
             if case .success(let urls) = result { Task { await library.add(urls) } }
         }
         .fullScreenCover(item: $reading) { ReaderView(item: $0) }
@@ -44,20 +44,18 @@ struct LibraryView: View {
         .alert("Couldn’t Add Book", isPresented: Binding { library.problem != nil } set: { if !$0 { library.problem = nil } }) {} message: { Text(library.problem ?? "") }
     }
 
-    private var shelf: [LibraryItem] { library.items.first?.opened == nil ? library.items : Array(library.items.dropFirst()) }
-
     private var header: some View {
         HStack(alignment: .center) {
-            Text("Shiori").font(.system(.largeTitle, design: .serif, weight: .medium)).accessibilityAddTraits(.isHeader)
+            Text("Shiori").font(.system(.title2, design: .serif, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Spacer()
             if library.importing { ProgressView().padding(.trailing, 8) }
             Button { choosing = true } label: {
-                Image(systemName: "plus").font(.system(size: 19, weight: .medium)).frame(width: 44, height: 44).background(.primary.opacity(0.06), in: .circle)
+                Image(systemName: "plus").font(.system(size: 18, weight: .medium)).frame(width: 44, height: 44).background(.primary.opacity(0.06), in: .circle)
             }
             .buttonStyle(Pressed())
             .accessibilityLabel("Add books")
         }
-        .padding(.top, 12)
+        .padding(.top, 6)
     }
 
     private var empty: some View {
@@ -77,25 +75,52 @@ struct LibraryView: View {
     }
 }
 
-/// The book being read, at the top of the shelf.
+/// The book being read, or the one to start with.
 private struct CurrentBook: View {
     var item: LibraryItem
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 22) {
-            Cover(item: item).frame(maxWidth: 150, maxHeight: 230, alignment: .bottomLeading).layoutPriority(1)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(item.title).font(.system(.title2, design: .serif, weight: .medium)).lineLimit(4).minimumScaleFactor(0.8)
-                Text(item.author).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-                ProgressLine(value: item.progress).padding(.top, 12)
-                Text(readingLabel(item.progress)).font(.footnote).monospacedDigit().foregroundStyle(.secondary).padding(.top, 2)
+        VStack(spacing: 0) {
+            Cover(item: item).frame(width: 196).shadow(color: .black.opacity(0.22), radius: 26, y: 18)
+            Text(item.shortTitle).font(.system(.title, design: .serif, weight: .medium)).lineLimit(3).minimumScaleFactor(0.75).padding(.top, 30)
+            Text(item.author).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).padding(.top, 5)
+            if item.opened != nil {
+                HStack(spacing: 12) {
+                    ProgressLine(value: item.progress).frame(width: 120)
+                    Text(readingLabel(item.progress)).font(.footnote.weight(.medium)).monospacedDigit().foregroundStyle(.secondary)
+                }
+                .padding(.top, 18)
+            } else {
+                Text("Start reading").font(.subheadline.weight(.semibold)).padding(.horizontal, 22).frame(height: 44).background(.primary.opacity(0.08), in: .capsule).padding(.top, 18)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .multilineTextAlignment(.leading)
         }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
-        .accessibilityHint("Continue reading")
+    }
+}
+
+/// The colours of the current book's cover, spread softly behind it.
+private struct Glow: View {
+    var item: LibraryItem
+    @State private var image: UIImage?
+
+    var body: some View {
+        Color.clear.frame(height: 620).overlay {
+            if let image { Image(uiImage: image).resizable().scaledToFill().blur(radius: 70, opaque: true).saturation(1.3).opacity(0.42).transition(.opacity) }
+        }
+        .clipped()
+        .mask { LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black.opacity(0.75), location: 0.45), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom) }
+        .ignoresSafeArea()
+        .offset(y: -120)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task {
+            guard item.hasCover else { return }
+            let small = await UIImage(contentsOfFile: item.cover.path)?.byPreparingThumbnail(ofSize: CGSize(width: 60, height: 90))
+            withAnimation(.easeOut(duration: 0.4)) { image = small }
+        }
     }
 }
 
@@ -104,25 +129,14 @@ private struct ShelfBook: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Cover(item: item).frame(maxWidth: .infinity, alignment: .bottomLeading)
-            // Always as tall as two lines, so that covers in a row stand on the same shelf.
-            ZStack(alignment: .topLeading) {
-                VStack(spacing: 3) {
-                    Text("\n").font(.system(.subheadline, design: .serif, weight: .medium)).lineLimit(2, reservesSpace: true)
-                    Text(" ").font(.caption)
-                }
-                .hidden()
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(item.title).font(.system(.subheadline, design: .serif, weight: .medium)).lineLimit(2).multilineTextAlignment(.leading)
-                    HStack(spacing: 6) {
-                        Text(item.author.isEmpty ? "Unknown author" : item.author).lineLimit(1)
-                        Spacer(minLength: 0)
-                        if item.progress > 0 { Text(item.progress, format: .percent.precision(.fractionLength(0))).monospacedDigit() }
-                    }
-                    .font(.caption).foregroundStyle(.secondary)
-                }
+            Cover(item: item)
+            Text(item.shortTitle).font(.system(.callout, design: .serif, weight: .medium)).lineLimit(2).multilineTextAlignment(.leading).padding(.top, 14)
+            HStack(spacing: 6) {
+                Text(item.author.isEmpty ? "Unknown author" : item.author).lineLimit(1)
+                Spacer(minLength: 0)
+                if item.progress > 0 { Text(item.progress, format: .percent.precision(.fractionLength(0))).monospacedDigit() }
             }
-            .padding(.top, 12)
+            .font(.footnote).foregroundStyle(.secondary).padding(.top, 3)
         }
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
@@ -151,9 +165,10 @@ struct Cover: View {
     var body: some View {
         Group {
             if item.hasCover {
-                if let image { Image(uiImage: image).resizable().aspectRatio(contentMode: .fit) } else { Color.primary.opacity(0.06).aspectRatio(2 / 3, contentMode: .fit) }
+                // Every cover gets the same shape, so that they stand level. Most lose only a sliver.
+                Color.primary.opacity(0.06).aspectRatio(2 / 3, contentMode: .fit).overlay { if let image { Image(uiImage: image).resizable().scaledToFill() } }
             } else {
-                ClothCover(title: item.title, author: item.author)
+                ClothCover(title: item.shortTitle, author: item.author)
             }
         }
         .overlay { LinearGradient(stops: [.init(color: .white.opacity(0.18), location: 0), .init(color: .black.opacity(0.14), location: 0.025), .init(color: .clear, location: 0.06)], startPoint: .leading, endPoint: .trailing) }
@@ -187,6 +202,7 @@ private struct ClothCover: View {
             .foregroundStyle(Color(argb: 0xfff2efe8))
             .padding(EdgeInsets(top: 14 * unit, leading: 13 * unit, bottom: 12 * unit, trailing: 20 * unit))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .overlay { Rectangle().strokeBorder(Color(argb: 0xfff2efe8).opacity(0.22), lineWidth: 0.5).padding(5 * unit) }
             .overlay(alignment: .topTrailing) { Ribbon().fill(Color(argb: 0xfff2efe8).opacity(0.8)).frame(width: 7 * unit, height: 20 * unit).padding(.trailing, 9 * unit) }
         }
         .background(Color(argb: cloth))

@@ -299,14 +299,19 @@ final class PagerView: UIView, UIGestureRecognizerDelegate, UIEditMenuInteractio
                 }
             }
             let remove = UIAction(title: "", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in self?.model.changeHighlight(id) { $0.deleted = true } }
-            return UIMenu(children: colors + [copy, remove])
+            let note = UIAction(title: "Note") { [weak self] _ in self?.model.noting = self?.model.marks.highlights.first { $0.id == id } }
+            return UIMenu(children: colors + [note, copy, remove])
         }
         let define = UIAction(title: "Define") { [weak self] _ in self?.define(text) }
         let highlight = UIAction(title: "Highlight") { [weak self] _ in
             self?.model.addHighlight(range)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
-        return UIMenu(children: [define, highlight, copy])
+        let note = UIAction(title: "Note") { [weak self] _ in
+            guard let self else { return }
+            model.noting = model.addHighlight(range)
+        }
+        return UIMenu(children: [define, highlight, note, copy])
     }
 
     private func define(_ text: String) {
