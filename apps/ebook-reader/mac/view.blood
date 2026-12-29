@@ -110,11 +110,13 @@ priv fn shelves(app: Desk, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
             .child(row().child(button("Cancel", "edit", "", false, t)).child(button("Save", "save", "", true, t)))
     } else if app.detail != "" {
         box = box.child(button("New shelf", "edit", "new", true, t))
+        if app.data.syncEnabled { box = box.child(button("Remove…", "removeDownload", app.detail, false, t)) }
     } else if app.shelf != "" && app.series == "" {
         box = box.child(row().child(button("Rename", "edit", "rename", false, t))
             .child(icon("arrow.up", "Move up", "up", app.shelf, t)).child(icon("arrow.down", "Move down", "down", app.shelf, t))
             .child(icon("trash", "Delete shelf", "edit", "delete", t)))
     }
+    if app.detail == "" { box = box.child(button(app.data.syncLabel, "sync", "", false, t)) }
     box
 }
 

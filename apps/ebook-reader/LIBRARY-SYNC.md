@@ -1,0 +1,20 @@
+# One library on iPhone and Mac
+
+Sync starts **off**. On the device with your books, open **Library Sync** (the cloud beside **+** on iPhone, the bottom of the sidebar on Mac). Choose a new, private folder in iCloud Drive. Leave the library open until it says the folder was updated. Let iCloud Drive finish uploading, then choose **that same folder** on your other device, signed into the same Apple Account. You don't need to import any EPUBs again.
+
+The picker grants access to an ordinary folder, not a private app container. A local folder won't travel to another device. A shared folder or another file provider will expose the library to anyone with access. The files are readable, including notes. Use a dedicated folder, don't share it, and don't edit its contents. Shiori needs no new signing capability or iCloud container registration for this approach.
+
+## What changes
+
+- Both libraries are merged. The engine identifies identical EPUB bytes by their full file hash, not title or ISBN. Different editions stay separate. Source books aren't edited. Existing `Books`, `shelves.json` (if present) and `settings.json` are read in place.
+- Each device keeps local copies. It can read and edit them offline. Shiori checks the folder on launch, periodically while open, and on returning to the library. **Sync Now** retries immediately. A folder update is not proof that iCloud has delivered it. Leave both apps in the library for the initial transfer. New state isn't applied over an open reader.
+- The latest saved text anchor wins, even when you go backwards. Reopening without moving doesn't renew its timestamp. Bookmarks and highlights (including notes, tags and deletions) merge by ID. Separate shelf memberships, shelf names and the shelf order merge independently. Two edits of the same record use the newer timestamp, then a stable byte comparison for ties. Keep device clocks correct.
+- Book details, series, the original/found preference, both covers, typography and custom themes travel. Margins, column settings and reading mode stay local. `lookup.json`, diagnostics, narration, the picker bookmark and local recovery files are never copied into the folder.
+- **Remove Download** waits until a matching EPUB is available in the folder, then takes the book off this device. **Download All Books** brings it back. **Remove from All Libraries** queues removal on all linked devices. This isn't secure erasure: the folder keeps the original and reading records, and removed books and replaced records are retained locally in `Sync Recovery` under Application Support. There is no automatic cleanup. Reimporting a previously removed book after removal has synced restores it.
+- **Stop Syncing** leaves both the selected folder and the local copies alone. If you switch accounts, first stop syncing. Shiori uses a saved folder bookmark and requires its existing device file before writing again; it won't create a new folder when access is lost. Check the account and choose the same folder again if access expires. The picker doesn't authenticate an Apple Account for Shiori.
+
+## Storage and testing
+
+Each device writes a separate `Shiori-<UUID>.json` containing a versioned merge of the library. EPUBs and JPEGs are named by content hash. `SyncCursor.json` records what was applied locally; `SyncActions.json` stores explicit removal and download requests. Missing files aren't interpreted as deletions. Downloaded books are staged and checked against their engine identity. A damaged, conflicted or unsupported file stops the pass rather than replacing the local library. Edits during a pass cause a retry. If a file is still a placeholder, download it in Finder or Files and retry.
+
+From `apps/ebook-reader`, run `blood pkg fetch` and `scripts/test-library-sync.sh` with Swift, Blood and `zip`. The test uses a temporary folder and the bundled synthetic EPUB. It exercises the iPhone record format, a pre-existing copy, offline edits, interruption, conflicts and removals. It doesn't exercise an Apple Account, picker authorization, or iCloud delivery.

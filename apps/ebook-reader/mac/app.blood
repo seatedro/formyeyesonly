@@ -23,6 +23,7 @@ pub struct Snapshot {
     pub heading: str = "", pub title: str = "", pub author: str = "", pub progress: f32 = 0.0
     pub page: str = "", pub selection: bool = false, pub bookmarked: bool = false, pub back: bool = false
     pub searching: bool = false, pub reading: bool = false, pub notice: str = "", pub settings: str = ""
+    pub syncEnabled: bool = false, pub syncLabel: str = "Library sync"
     pub dark: bool = false, pub busy: bool = false, pub detail: str = "", pub byline: str = ""
     pub outcome: str = "", pub source: str = ""
 }
@@ -120,6 +121,7 @@ priv fn Desk.act(mut app: Desk, action: str, arg: str, mut cx: quark.app.UiConte
             cx.scroll_to("lines", 0.0)
         }
         "library" => { app.query = ""; app.panel = ""; app.detail = "" }
+        "removeDownload" => { app.detail = "" }
         "resume" => { app.issue("open", arg); return }
         "series" => { app.series = arg.clone(); app.first = 0; app.detail = "" }
         "shelf" => { app.shelf = arg.clone(); app.series = ""; app.first = 0; app.detail = ""; app.editing = "" }

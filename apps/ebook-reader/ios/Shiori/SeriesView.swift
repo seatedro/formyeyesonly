@@ -134,11 +134,8 @@ struct SeriesView: View {
         .presentationDragIndicator(.visible)
         .sheet(item: $detailing) { DetailsView(id: $0.id) }
         .confirmationDialog("Remove this book?", isPresented: Binding { removing != nil } set: { if !$0 { removing = nil } }, titleVisibility: .visible, presenting: removing) { item in
-            Button("Remove Book", role: .destructive) {
-                library.remove(item)
-                shelves.forget(item.id)
-            }
-        } message: { Text("“\($0.title)”, your place and your highlights will be deleted from this iPhone.") }
+            RemovalActions(item: item) {}
+        } message: { Text(removalMessage($0, sync: library.sync.enabled)) }
     }
 
     @ViewBuilder private func menu(_ item: LibraryItem) -> some View {
