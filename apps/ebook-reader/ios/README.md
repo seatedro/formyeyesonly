@@ -16,6 +16,16 @@ In a simulator:
 xcodebuild -project ios/Shiori.xcodeproj -scheme Shiori -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 ```
 
+## Read along
+
+Tap the page, then the headphones and **Add audiobook**. Choose a DRM-free M4B, M4A or one or more MP3s in Files. Select all the tracks together; they play in filename order (2 before 10). Shiori copies them into `Narration/` inside the book’s local folder, excluded from backup. It needs room for the files and, for long recordings, one temporary audio clip. The original files stay where they are. Removing the book also removes its local audio.
+
+Play works offline on iOS 18. To follow the text, Shiori needs a supported iPhone with iOS 26 or later and Apple’s speech model for the book’s language already installed. It doesn’t request a download. The player shows preparation progress or explains why only audio is available. Keep the book open while it prepares. It starts at the current audio part and saves each completed part so it can resume later. Parts follow file and embedded chapter boundaries, splitting stretches longer than 30 minutes. Matching runs locally from these saved transcripts.
+
+With the player showing, tap a word to play there, or long-press and choose **Play from Here** when the player is hidden. Turning a page by hand lets the voice continue without moving the page. Use **Back to the voice** to rejoin. Pause and read ahead, then press play to start on the new page if it has timings. Without a match for that page, playback resumes from its saved audio time. Open the player for speed, tracks, sentence-only highlighting, or **Return to reading**. Above 1.7× or at uncertain words only the sentence is marked.
+
+Run `ios/scripts/test-recording.sh` on a Mac with Xcode 26 or later to check saved position, chapter priority and combining partial transcripts without audio files or a speech model.
+
 ## How it fits together
 
 - `Engine.swift` is the only file that calls the engine. The rest sees `Book` and `Chapter`.

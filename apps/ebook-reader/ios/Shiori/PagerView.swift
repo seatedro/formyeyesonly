@@ -31,6 +31,7 @@ final class PagerView: UIView, UIGestureRecognizerDelegate, UIEditMenuInteractio
     private var selection: Range<Int>?
     private var firstWord: Range<Int>?
     private var chosenHighlight: String?
+    private let voiceMark = UIView()
     private let selectionTick = UISelectionFeedbackGenerator()
 
     init(model: ReaderModel) {
@@ -76,6 +77,28 @@ final class PagerView: UIView, UIGestureRecognizerDelegate, UIEditMenuInteractio
             currentView.show(page.image)
         }
         accessibilityLabel = page.chapter.string(page.range)
+        markVoice()
+    }
+
+    func markVoice() {
+        voiceMark.removeFromSuperview()
+        voiceMark.subviews.forEach { $0.removeFromSuperview() }
+        let voice = model.voice
+        guard voice.following, let passage = voice.passage, let current, passage.section == current.section else { return }
+        voiceMark.isUserInteractionEnabled = false
+        voiceMark.frame = currentView.bounds
+        currentView.addSubview(voiceMark)
+        let ink = UIColor(Color(argb: model.palette.text))
+        func tint(_ range: Range<Int>, _ opacity: CGFloat) {
+            for rect in current.chapter.boxes(range, page: current.index) {
+                let box = UIView(frame: rect.insetBy(dx: -1, dy: 0))
+                box.layer.cornerRadius = 4
+                box.backgroundColor = ink.withAlphaComponent(opacity)
+                voiceMark.addSubview(box)
+            }
+        }
+        tint(passage.sentence, voice.playing ? 0.10 : 0.06)
+        if voice.showWord && passage.confident { tint(passage.word, voice.playing ? 0.21 : 0.12) }
     }
 
     func setNeighbours(preceding: Page?, following: Page?) {
@@ -202,6 +225,7 @@ final class PagerView: UIView, UIGestureRecognizerDelegate, UIEditMenuInteractio
         let offset = current.chapter.offset(at: point, page: current.index)
         func hit(_ range: Range<Int>) -> Bool { current.chapter.boxes(range, page: current.index).contains { $0.insetBy(dx: -6, dy: -6).contains(point) } }
         if let link = current.chapter.model.links.first(where: { $0.start - 1 <= offset && offset <= $0.end + 1 && hit($0.start..<$0.end) }) { return model.follow(link) }
+        if model.voice.open, model.voice.matched, let word = word(at: point, in: current), hit(word), model.voice.seekWord(word.lowerBound) { return }
         if let h = model.highlight(at: offset) ?? model.highlight(at: offset - 1), hit(h.anchor.start..<h.anchor.end) {
             chosenHighlight = h.id
             return showMenu(h.anchor.start..<h.anchor.end)
@@ -311,7 +335,14 @@ final class PagerView: UIView, UIGestureRecognizerDelegate, UIEditMenuInteractio
             guard let self else { return }
             model.noting = model.addHighlight(range)
         }
-        return UIMenu(children: [define, highlight, note, copy])
+        var actions = [define, highlight, note, copy]
+        if model.voice.matched {
+            actions.append(UIAction(title: "Play from Here") { [weak self] _ in
+                self?.clearSelection()
+                if self?.model.voice.seekWord(range.lowerBound) == false { self?.model.voice.message = "This page has no matching audio yet." }
+            })
+        }
+        return UIMenu(children: actions)
     }
 
     private func define(_ text: String) {

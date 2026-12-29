@@ -48,6 +48,7 @@ public struct Listener: Sendable {
     public static let name = "Apple SpeechTranscriber"
     public let locale: Locale
 
+    @available(iOS 26, macOS 26, *)
     public init(language: String) async throws {
         guard SpeechTranscriber.isAvailable else { throw ListeningError.unavailable }
         let wanted = Locale(identifier: language)
@@ -63,8 +64,10 @@ public struct Listener: Sendable {
         guard await status() == .installed else { throw ListeningError.modelMissing(found.identifier(.bcp47)) }
     }
 
+    @available(iOS 26, macOS 26, *)
     private func status() async -> AssetInventory.Status { await AssetInventory.status(forModules: [transcriber()]) }
 
+    @available(iOS 26, macOS 26, *)
     private func transcriber() -> SpeechTranscriber {
         SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [.audioTimeRange])
     }
@@ -75,6 +78,7 @@ public struct Listener: Sendable {
     }
 
     /// Listens to a whole file. Cancelling the task stops it.
+    @available(iOS 26, macOS 26, *)
     public func listen(to url: URL) async throws -> HeardTrack {
         let empty = HeardTrack(name: url.lastPathComponent, duration: try Self.duration(of: url))
         let transcriber = transcriber()
@@ -106,6 +110,7 @@ public struct Listener: Sendable {
     }
 }
 
+@available(iOS 26, macOS 26, *)
 extension HeardTrack {
     mutating func add(_ text: AttributedString) {
         for run in text.runs {
