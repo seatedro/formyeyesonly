@@ -135,6 +135,58 @@ final class Book: @unchecked Sendable {
     }
 
     func section(path: String) -> Int? { info.sections.firstIndex { $0.path == path } }
+
+    func align(_ heard: Heard) throws -> ReadingTimes {
+        let data = try JSONEncoder().encode(heard)
+        var handle: UInt64 = 0
+        let code = data.withUnsafeBytes {
+            book_sync_align(book_file_handle(file), $0.bindMemory(to: UInt8.self).baseAddress, $0.count, &handle)
+        }
+        guard code == ok else { throw EngineError(code) }
+        return try ReadingTimes(handle)
+    }
+}
+
+final class ReadingTimes: Sendable {
+    struct Passage: Equatable {
+        let section: Int
+        let word: Range<Int>
+        let sentence: Range<Int>
+        let confident: Bool
+    }
+
+    private struct Summary: Decodable { let verdict: String }
+    private let handle: UInt64
+    let matches: Bool
+
+    fileprivate init(_ handle: UInt64) throws {
+        do {
+            let data = try fetch(UInt8(0)) { book_sync_summary(handle, $0, $1, $2) }
+            matches = try JSONDecoder().decode(Summary.self, from: Data(data)).verdict == "good"
+            self.handle = handle
+        } catch {
+            _ = book_sync_close(handle)
+            throw error
+        }
+    }
+
+    deinit { _ = book_sync_close(handle) }
+
+    func spoken(track: Int, at milliseconds: Int) -> (passage: Passage?, until: Int) {
+        var s = book_cabi_Spoken()
+        guard matches, book_sync_spoken(handle, UInt32(track), UInt32(clamping: milliseconds), &s) == ok else { return (nil, .max) }
+        guard s.known != 0 else { return (nil, Int(s.until)) }
+        let word = Int(s.start)..<Int(s.end)
+        let sentence = s.sentence_end > s.sentence_start ? Int(s.sentence_start)..<Int(s.sentence_end) : word
+        return (Passage(section: Int(s.section), word: word, sentence: sentence, confident: s.confidence >= 50), Int(s.until))
+    }
+
+    func moment(section: Int, offset: Int, onPage range: Range<Int>) -> (track: Int, seconds: Double)? {
+        var m = book_cabi_Moment()
+        guard matches, book_sync_moment(handle, UInt32(section), UInt32(clamping: offset), &m) == ok,
+              Int(m.section) == section, Int(m.end) > offset, range.contains(Int(m.start)) else { return nil }
+        return (Int(m.track), Double(m.at) / 1000)
+    }
 }
 
 struct Mark: Equatable {

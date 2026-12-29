@@ -77,6 +77,7 @@ final class ReaderModel {
     let item: LibraryItem
     let book: Book
     private(set) var page: Page? { didSet { measureChapter() } }
+    @ObservationIgnored lazy var voice = Narration(reader: self)
     private(set) var minutesLeft = 0
     private(set) var opensChapter = false
     private(set) var palette: Palette
@@ -158,10 +159,18 @@ final class ReaderModel {
     }
 
     func go(to place: Place, from old: Place? = nil) {
+        voice.leavePage()
         returnPlace = old
         self.place = place
         show(fade: true)
         save()
+    }
+
+    func followVoice(_ passage: ReadingTimes.Passage) {
+        let next = Place(section: passage.section, offset: passage.word.lowerBound)
+        guard place != next else { return }
+        place = next
+        if page?.section != next.section || page?.range.contains(next.offset) != true { show() }
     }
 
     func go(toProgress progress: Double) {
@@ -218,6 +227,7 @@ final class ReaderModel {
     }
 
     func turned(to page: Page) {
+        voice.leavePage()
         self.page = page
         place = Place(section: page.section, offset: page.range.lowerBound)
         let number = request.next(), request = request
@@ -327,7 +337,7 @@ final class ReaderModel {
         guard let page else { return }
         onSave(progress)
         guard mayWrite else { return }
-        if let anchor = page.chapter.anchor(place.offset..<place.offset) {
+        if page.section == place.section, let anchor = page.chapter.anchor(place.offset..<place.offset) {
             marks.position = Position(anchor: anchor, progress: progress, updated: milliseconds(), device: "iPhone")
         }
         try? JSONEncoder().encode(marks).write(to: item.marks, options: .atomic)

@@ -21,6 +21,9 @@ struct ReaderView: View {
                     .onChange(of: controls || adjusting, initial: true) { model.pager?.controlsShown = controls || adjusting }
                 footer(model)
                 bars(model)
+                if !adjusting {
+                    VoiceBar(model: model, voice: model.voice, controls: $controls)
+                }
                 if adjusting {
                     SettingsPanel(palette: model.palette).padding(.horizontal, 10).frame(maxHeight: .infinity, alignment: .bottom)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -36,8 +39,8 @@ struct ReaderView: View {
         .persistentSystemOverlays(controls || adjusting ? .automatic : .hidden)
         .onAppear(perform: open)
         .onChange(of: settings.reader) { model?.use(settings.reader) }
-        .onChange(of: phase) { if phase != .active { leave() } }
-        .onDisappear(perform: leave)
+        .onChange(of: phase) { if phase != .active { model?.voice.save(); leave() } }
+        .onDisappear { model?.voice.close(); leave() }
         .sheet(isPresented: $contents) { if let model { ContentsView(model: model) { controls = false } } }
         .sheet(item: Binding { model?.noting } set: { model?.noting = $0 }) { highlight in if let model { NoteEditor(model: model, highlight: highlight) } }
         .sheet(item: Binding { model?.footnote } set: { model?.footnote = $0 }) { note in
@@ -82,6 +85,10 @@ struct ReaderView: View {
                     Spacer(minLength: 8)
                 }
                 HStack(spacing: 0) {
+                    BarButton(name: "Audiobook", symbol: "headphones") {
+                        model.voice.open = true
+                        controls = false
+                    }
                     BarButton(name: "Contents", symbol: "list.bullet") { contents = true }
                     BarButton(name: "Text and theme", symbol: "textformat.size") {
                         withAnimation(.spring(duration: 0.38, bounce: 0.12)) { adjusting = true; controls = false }
@@ -123,7 +130,7 @@ struct ReaderView: View {
                 Spacer()
                 Text(model.progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
             }
-            .padding(.bottom, 10)
+            .padding(.bottom, 10).opacity(model.voice.open ? 0 : 1)
         }
         .font(.system(size: 12.5, design: .serif)).foregroundStyle(Color(argb: model.palette.secondary))
         .padding(.horizontal, settings.reader.marginLeft)
@@ -133,14 +140,14 @@ struct ReaderView: View {
     }
 }
 
-private extension View {
+extension View {
     /// Soft glass above the page.
     @ViewBuilder func floating(in shape: some Shape) -> some View {
         if #available(iOS 26, *) { glassEffect(.regular, in: shape) } else { background(.regularMaterial, in: shape).shadow(color: .black.opacity(0.1), radius: 14, y: 4) }
     }
 }
 
-private struct BarButton: View {
+struct BarButton: View {
     var name: String
     var symbol: String
     var action: () -> Void
