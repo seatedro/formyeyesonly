@@ -142,6 +142,8 @@ struct CabinWindow: View {
                                                             startPoint:.top,endPoint:.bottom),lineWidth:1))
                 .padding(18)
             }
+            .compositingGroup()
+            .colorEffect(ShaderLibrary.newsprint())
         }
         .task {
             for scene in [light.index] + Array(0...7) where scenes[scene] == nil {

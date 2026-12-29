@@ -7,6 +7,10 @@ struct Flight: Codable, Identifiable {
     var destination: String
     var departure: Date
     var arrival: Date
+    var callsign: String?
+    var planStart: Date?
+    var from: Airport? { Airport.all[origin] }
+    var to: Airport? { Airport.all[destination] }
 
     var duration: TimeInterval { arrival.timeIntervalSince(departure) }
     var isValid: Bool {
@@ -56,7 +60,8 @@ struct Journey {
             let upcoming = date < flight.departure && !preview
             let event = upcoming ? "Departs" : "Arrival"
             let time = upcoming ? flight.departure : flight.arrival
-            return event + " · " + time.formatted(date: .omitted, time: .shortened)
+            let airport = upcoming ? flight.from : flight.to
+            return event + " · " + time.localTime(in: airport?.zone ?? .current)
         }
         let altitude = Int(min(1, position*9, (1-position)*9)*115)*100
         return altitude == 0 ? "On the ground" : "\(altitude.formatted()) m up"
@@ -70,5 +75,13 @@ struct Journey {
         let minutes = (720 + Int(776*position) + Int((position*8).rounded())*60) % 1440
         let suffix = position == 0 || position == 1 ? "local time" : "down there"
         return String(format: "%02d:%02d ", minutes/60, minutes%60) + suffix
+    }
+}
+
+extension Date {
+    func localTime(in zone: TimeZone, dated: Bool = false) -> String {
+        var style = Date.FormatStyle(date: dated ? .abbreviated : .omitted, time: .shortened)
+        style.timeZone = zone
+        return formatted(style)
     }
 }

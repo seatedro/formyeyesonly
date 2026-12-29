@@ -11,6 +11,14 @@ struct Tracker: View {
     @State private var library = false
     @State private var preview: Double?
     @State private var playback: Date?
+    @State private var sleepPlan = false
+    @State private var tracking = false
+    @State private var signal = Signal.waiting
+    @State private var source: String?
+    @State private var pinned: String?
+    @State private var retry = Date.distantPast
+    @AppStorage("quotaReset") private var quotaReset = 0.0
+    @Environment(\.scenePhase) private var phase
 
     private var flights: [Flight] {
         (try? JSONDecoder().decode([Flight].self, from:data)) ?? []
@@ -20,18 +28,38 @@ struct Tracker: View {
         let flight = flights.first { $0.id.uuidString == selected }
         TimelineView(.animation(minimumInterval:playback == nil ? 1 : 1/30)) { tick in
             let date = tick.date
-            let p = progress(flight, date)
+            let key = trackingKey(flight, at: date)
+            let report = key != nil && key == source ? signal.checked(at: date) : .waiting
+            let p = progress(flight, date, report.fix)
             let journey = Journey(flight:flight,date:date,position:p,preview:preview != nil)
             let light = Light(p)
             GeometryReader { geo in
                 let width = min(geo.size.width-32, (geo.size.height-200)*0.86)
                 VStack(spacing:0) {
-                    header(journey)
+                    header(journey, report)
+                    if let flight {
+                        HStack {
+                            Button("Sleep plan", systemImage: "bed.double.fill") { openPlan(flight) }
+                            Spacer()
+                            if flight.callsign != nil {
+                                Button { tracking = true } label: {
+                                    Text(report.fix.map { "adsb.lol · " + $0.time.formatted(date:.omitted,time:.standard) }
+                                         ?? "\(report.title) · Schedule")
+                                    Image(systemName:"chevron.right")
+                                }
+                            }
+                        }
+                        .font(.system(size:13, weight:.semibold, design:.rounded))
+                        .lineLimit(1).minimumScaleFactor(0.7).frame(height:42)
+                        .buttonStyle(.plain)
+                        .sheet(isPresented:$sleepPlan) { SleepView(flight:flight) }
+                        .sheet(isPresented:$tracking) { TrackingView(flight:flight, signal:report) }
+                    }
                     Spacer(minLength:6)
                     CabinWindow(light:light) {
                         if flight == nil { preview = nil; playback = nil }
                     }
-                    .frame(width:width,height:min(width*1.28,geo.size.height-220))
+                    .frame(width:width,height:min(width*1.28,geo.size.height-(flight == nil ? 220 : 262)))
                     Spacer(minLength:12)
                     HStack {
                         Text(journey.status)
@@ -39,14 +67,14 @@ struct Tracker: View {
                             .monospacedDigit()
                         Spacer(minLength:8)
                         VStack(alignment:.trailing,spacing:2) {
-                            Text(journey.detail)
+                            Text((preview == nil ? report.fix?.altitude : nil) ?? journey.detail)
                             Text(journey.clock)
                         }
                         .font(.system(size:14,weight:.medium,design:.rounded))
                         .monospacedDigit()
                     }
                     .lineLimit(1).minimumScaleFactor(0.68)
-                    Route(journey:journey) { value in
+                    Route(journey:journey, live:report.fix != nil && preview == nil) { value in
                         playback = nil
                         preview = value
                     }
@@ -57,8 +85,29 @@ struct Tracker: View {
                 .frame(width:geo.size.width,height:geo.size.height)
                 .foregroundStyle(light.ink)
             }
-            .background(light.wall.ignoresSafeArea())
+            .background(light.wall.colorEffect(ShaderLibrary.newsprint()).ignoresSafeArea())
             .preferredColorScheme(light.dark ? .dark : .light)
+            .task(id: phase == .active && !library ? key : nil) {
+                guard let key, let code = flight?.callsign, phase == .active, !library else { return }
+                if source != key {
+                    source = key
+                    retry = Date(timeIntervalSince1970: quotaReset)
+                    signal = retry > Date() ? .limited : .waiting
+                    pinned = nil
+                }
+                while !Task.isCancelled {
+                    if retry > Date() {
+                        do { try await Task.sleep(for:.seconds(retry.timeIntervalSinceNow)) }
+                        catch { return }
+                    }
+                    let (result, delay) = await Signal.request(code, pinned:pinned)
+                    guard !Task.isCancelled else { return }
+                    signal = result
+                    if let hex = result.fix?.hex { pinned = hex }
+                    retry = Date().addingTimeInterval(delay)
+                    if case .limited = result { quotaReset = retry.timeIntervalSince1970 }
+                }
+            }
             .onChange(of:p) {
                 if p == 1 && playback != nil { preview = 1; playback = nil }
             }
@@ -75,12 +124,30 @@ struct Tracker: View {
         }
     }
 
-    private func progress(_ flight: Flight?, _ date: Date) -> Double {
+    private func openPlan(_ flight: Flight) {
+        var items = flights
+        if flight.planStart == nil, let i = items.firstIndex(where: { $0.id == flight.id }) {
+            items[i].planStart = Date()
+            if let encoded = try? JSONEncoder().encode(items) { data = encoded }
+        }
+        sleepPlan = true
+    }
+
+    private func trackingKey(_ flight: Flight?, at date: Date) -> String? {
+        guard let flight, let code = flight.callsign, flight.from != nil, flight.to != nil,
+              date >= flight.departure, date < flight.arrival else { return nil }
+        return flight.id.uuidString + code + String(flight.departure.timeIntervalSince1970)
+    }
+
+    private func progress(_ flight: Flight?, _ date: Date, _ fix: Fix?) -> Double {
         if let playback { return min(1,max(0,date.timeIntervalSince(playback)/16)) }
+        if preview == nil, let fix, let from = flight?.from, let to = flight?.to {
+            return fix.progress(from:from,to:to)
+        }
         return preview ?? flight?.progress(at:date) ?? 0
     }
 
-    private func header(_ journey: Journey) -> some View {
+    private func header(_ journey: Journey, _ report: Signal) -> some View {
         HStack {
             Button {
                 if playback != nil { preview = journey.position; playback = nil }
@@ -93,7 +160,8 @@ struct Tracker: View {
             VStack(spacing:4) {
                 Text(journey.flight?.number ?? "LIS  →  HND")
                     .font(.system(size:18,weight:.bold,design:.rounded)).tracking(1.4)
-                Text(journey.flight == nil ? "DEMO FLIGHT" : journey.preview ? "PREVIEW" : "SCHEDULE ESTIMATE")
+                Text(journey.flight == nil ? "DEMO FLIGHT" : journey.preview ? "PREVIEW" :
+                     report.fix == nil ? "SCHEDULE ESTIMATE" : "LIVE · SCHEDULED ETA")
                     .font(.system(size:10,weight:.bold)).tracking(1.6).opacity(0.72)
             }.lineLimit(1).minimumScaleFactor(0.7)
             Spacer()
@@ -118,6 +186,7 @@ struct Tracker: View {
 
 private struct Route: View {
     let journey: Journey
+    let live: Bool
     let seek: (Double) -> Void
 
     var body: some View {
@@ -141,7 +210,7 @@ private struct Route: View {
                 HStack {
                     Text(journey.flight?.origin ?? "Lisbon")
                     Spacer()
-                    Text(journey.region).opacity(0.76)
+                    Text(live ? "\(Int(p*100))% by position" : journey.region).opacity(0.76)
                     Spacer()
                     Text(journey.flight?.destination ?? "Tokyo")
                 }

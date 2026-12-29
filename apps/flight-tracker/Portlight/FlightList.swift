@@ -32,7 +32,7 @@ struct FlightList: View {
                             HStack {
                                 VStack(alignment:.leading,spacing:5) {
                                     Text("\(flight.number) · \(flight.origin) → \(flight.destination)").bold()
-                                    Text(flight.departure.formatted(date:.abbreviated,time:.shortened))
+                                    Text(flight.departure.localTime(in: flight.from?.zone ?? .current, dated:true))
                                         .font(.subheadline).foregroundStyle(.secondary)
                                 }
                                 Spacer()
@@ -53,7 +53,7 @@ struct FlightList: View {
                                          departure:Date(),arrival:Date().addingTimeInterval(7200))
                     }
                 } footer: {
-                    Text("Saved on this iPhone. Progress follows your schedule, not live aircraft data. Views are illustrated. Swipe a flight to edit or delete.")
+                    Text("Swipe to edit or delete. Flights are stored locally. Only flights with a tracking callsign request live positions. Window scenes are illustrated.")
                 }
             }
             .navigationTitle("My flights")
@@ -81,6 +81,8 @@ private struct Editor: View {
         for key in [\Flight.number, \Flight.origin, \Flight.destination] {
             flight[keyPath:key] = flight[keyPath:key].trimmingCharacters(in:.whitespacesAndNewlines).uppercased()
         }
+        let code = draft.callsign?.trimmingCharacters(in:.whitespacesAndNewlines).uppercased() ?? ""
+        flight.callsign = code.isEmpty ? nil : code
         return flight
     }
 
@@ -92,11 +94,23 @@ private struct Editor: View {
                     TextField("From · airport code",text:$draft.origin)
                     TextField("To · airport code",text:$draft.destination)
                 }.textInputAutocapitalization(.characters).autocorrectionDisabled()
-                Section {
+                Section("Local airport times") {
                     DatePicker("Departure",selection:$draft.departure)
+                        .environment(\.timeZone, cleaned.from?.zone ?? .current)
+                    Text(cleaned.from?.zone.identifier ?? "Enter a valid origin IATA code").font(.caption)
                     DatePicker("Arrival",selection:$draft.arrival)
+                        .environment(\.timeZone, cleaned.to?.zone ?? .current)
+                    Text(cleaned.to?.zone.identifier ?? "Enter a valid destination IATA code").font(.caption)
+                    if draft.duration < 60 { Text("Arrival must follow departure. Check both local dates.").foregroundStyle(.red) }
+                }
+                Section {
+                    TextField("ICAO callsign · optional", text: Binding(get: { draft.callsign ?? "" },
+                                                                         set: { draft.callsign = $0 }))
+                        .textInputAutocapitalization(.characters).autocorrectionDisabled()
+                } header: {
+                    Text("Live tracking")
                 } footer: {
-                    Text("Use device time (\(TimeZone.current.identifier)) for both dates. Arrival must be after departure.")
+                    Text("Enter the operating aircraft’s confirmed radio callsign (e.g. BAW9HL), not the ticket number or codeshare. This sends the callsign to adsb.lol while viewing this flight during scheduled hours. Leave blank for offline use.")
                 }
             }
             .navigationTitle("Flight schedule")
@@ -104,7 +118,12 @@ private struct Editor: View {
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
-                    Button("Save") { save(cleaned) }.disabled(!cleaned.isValid)
+                    Button("Save") {
+                        var flight = cleaned
+                        flight.planStart = nil
+                        save(flight)
+                    }.disabled(!cleaned.isValid || cleaned.from == nil || cleaned.to == nil ||
+                               (cleaned.callsign.map { !Signal.valid($0) } ?? false))
                 }
             }
         }
