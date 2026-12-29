@@ -109,3 +109,19 @@ test "progress runs from the first section to the last" {
     let b = Book.open(one_chapter("<p>x</p>", "")?)?
     assert b.progress(0, 0.0) == 0.0 && b.progress(0, 1.0) == 1.0 && b.progress(9, 1.0) == 0.0
 }
+
+test "a book opens when its archive has the enhanced deflating flag set" {
+    let plain = one_chapter("<p>Words</p>", "")?
+    let flagged = plain.clone()
+    for i in 0..flagged.len() - 10 {
+        if flagged[i] != 'P' || flagged[i + 1] != 'K' { continue }
+        if flagged[i + 2] == 3 && flagged[i + 3] == 4 { flagged[i + 6] = flagged[i + 6] | 0x10 }
+        if flagged[i + 2] == 1 && flagged[i + 3] == 2 { flagged[i + 8] = flagged[i + 8] | 0x10 }
+    }
+    assert flagged != plain
+    let b = Book.open(flagged)?
+    assert b.chapter(0)?.text == "Words"
+    assert b.info.identity.hash != Book.open(plain)?.info.identity.hash
+    // A broken archive is still refused.
+    assert refusal(flagged.view_of()[0..flagged.len() / 2]) != "opened"
+}
