@@ -1,4 +1,5 @@
 import ImageIO
+import Network
 import Observation
 import SwiftUI
 import UniformTypeIdentifiers
@@ -12,18 +13,37 @@ struct LibraryItem: Codable, Identifiable, Hashable {
     var opened: Date?
     var progress = 0.0
     var hasCover = false
+    // Added later, so older records lack these.
+    /// The series that the file itself names.
+    var ownSeries: String?
+    var ownNumber: Double?
+    var found: FoundDetails?
+    /// When Open Library was last asked and gave an answer.
+    var checked: Date?
+    var prefersOwn: Bool?
 
     /// Without a subtitle, which many files put into the title.
     var shortTitle: String {
+        if let shown { return shown.title }
         for mark in [" / ", "; ", ": ", " (", " — "] {
             if let cut = title.range(of: mark), title.distance(from: title.startIndex, to: cut.lowerBound) >= 4 { return String(title[..<cut.lowerBound]) }
         }
         return title
     }
 
+    /// What was found, unless the reader prefers the book's own details.
+    var shown: FoundDetails? { prefersOwn == true ? nil : found }
+    var byline: String { shown?.author ?? author }
+    var series: String? { shown?.series ?? ownSeries }
+    var number: Double? { shown?.series != nil ? shown?.number : ownNumber }
+    var showsCover: Bool { hasCover || shown?.cover == true }
+    var finished: Bool { progress >= 0.995 }
+
     var folder: URL { Library.root.appending(path: id) }
     var file: URL { folder.appending(path: "book.epub") }
-    var cover: URL { folder.appending(path: "cover.jpg") }
+    var cover: URL { shown?.cover == true ? foundCover : ownCover }
+    fileprivate var ownCover: URL { folder.appending(path: "cover.jpg") }
+    fileprivate var foundCover: URL { folder.appending(path: "cover-found.jpg") }
     var marks: URL { folder.appending(path: "marks.json") }
     fileprivate var record: URL { folder.appending(path: "item.json") }
 }
@@ -83,6 +103,7 @@ final class Library {
                 problem = "“\(url.deletingPathExtension().lastPathComponent)” wasn’t added. \(error.localizedDescription)"
             }
         }
+        Task { await findDetails() }
     }
 
     func update(_ id: String, _ change: (inout LibraryItem) -> Void) {
@@ -90,6 +111,71 @@ final class Library {
         change(&items[i])
         try? JSONEncoder().encode(items[i]).write(to: items[i].record, options: .atomic)
         sort()
+    }
+
+    // Details from Open Library
+
+    @ObservationIgnored private var looking = false
+    @ObservationIgnored private let network = NWPathMonitor()
+
+    /// Looks up every book that hasn't been, now and whenever a connection comes back.
+    func watchNetwork() {
+        network.pathUpdateHandler = { [weak self] path in
+            if path.status == .satisfied { Task { @MainActor in await self?.findDetails() } }
+        }
+        network.start(queue: .global(qos: .utility))
+    }
+
+    func findDetails() async {
+        guard !looking else { return }
+        looking = true
+        defer { looking = false }
+        var failed = Set<String>()
+        while failed.count < 3, let item = items.first(where: { $0.checked == nil && !failed.contains($0.id) }) {
+            let own = await Task.detached(priority: .utility) { Library.ownDetails(item) }.value
+            do {
+                let match = try await OpenLibrary.look(title: item.title, author: item.author, isbn: own.isbn, language: own.language)
+                var details = match?.details
+                if let number = match?.cover, let data = try? await OpenLibrary.cover(number) {
+                    details?.cover = await Task.detached(priority: .utility) { Library.keepCover(data, for: item) }.value
+                }
+                // Only now is anything about the book changed.
+                withAnimation(.smooth) {
+                    update(item.id) {
+                        $0.found = details
+                        $0.checked = .now
+                        if $0.ownSeries == nil { ($0.ownSeries, $0.ownNumber) = (own.series, own.number) }
+                    }
+                }
+            } catch {
+                // No connection, or the site is busy: the book stays as it is and is asked about another time.
+                failed.insert(item.id)
+            }
+        }
+    }
+
+    nonisolated private static func series(of info: BookInfo) -> (String?, Double?) {
+        let name = info.metadata.series.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? (nil, nil) : (name, Double(info.metadata.seriesIndex))
+    }
+
+    nonisolated private static func ownDetails(_ item: LibraryItem) -> (isbn: String?, language: String, series: String?, number: Double?) {
+        guard let info = try? Book(url: item.file).info else { return (nil, "en", nil, nil) }
+        let digits = info.metadata.identifier.replacingOccurrences(of: "-", with: "")
+        let isbn = digits.range(of: "97[89][0-9]{10}(?![0-9])", options: .regularExpression).map { String(digits[$0]) }
+        let own = series(of: info)
+        return (isbn, String(info.metadata.languages.first?.prefix(2) ?? "en").lowercased(), own.0, own.1)
+    }
+
+    /// Keeps a found cover if the book has none, or only a tiny one.
+    nonisolated private static func keepCover(_ data: Data, for item: LibraryItem) -> Bool {
+        func width(_ source: CGImageSource?) -> Int {
+            source.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }?[kCGImagePropertyPixelWidth] as? Int ?? 0
+        }
+        let own = item.hasCover ? width(CGImageSourceCreateWithURL(item.ownCover as CFURL, nil)) : 0
+        let new = width(CGImageSourceCreateWithData(data as CFData, nil))
+        guard own < 250, new >= 180, new > own, let jpeg = smaller(data) else { return false }
+        return (try? jpeg.write(to: item.foundCover, options: .atomic)) != nil
     }
 
     func remove(_ item: LibraryItem) {
@@ -124,9 +210,10 @@ final class Library {
         try files.createDirectory(at: item.folder, withIntermediateDirectories: true)
         if !files.fileExists(atPath: item.file.path) { try files.moveItem(at: copy, to: item.file) }
         if !info.cover.isEmpty, let data = book.resource(info.cover), let jpeg = smaller(data) {
-            try jpeg.write(to: item.cover)
+            try jpeg.write(to: item.ownCover)
             item.hasCover = true
         }
+        (item.ownSeries, item.ownNumber) = series(of: info)
         try JSONEncoder().encode(item).write(to: item.record, options: .atomic)
         // Books opened from another app are left in the inbox.
         if source.path.contains("/Documents/Inbox/") { try? files.removeItem(at: source) }

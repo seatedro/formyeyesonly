@@ -55,7 +55,7 @@ private func fetch<T>(_ blank: T, _ call: (UnsafeMutablePointer<T>?, Int, Unsafe
 struct BookInfo: Decodable {
     struct Identity: Codable, Equatable { var identifier: String; var hash: String }
     struct Person: Decodable { var name: String; var role: String }
-    struct Metadata: Decodable { var title: String; var authors: [Person]; var languages: [String]; var description: String }
+    struct Metadata: Decodable { var title: String; var authors: [Person]; var languages: [String]; var identifier: String; var description: String; var series: String; var seriesIndex: String }
     struct Section: Decodable { var path: String; var linear: Bool; var bytes: Int }
     struct Entry: Decodable { var title: String; var depth: Int; var section: Int; var fragment: String }
 

@@ -190,7 +190,7 @@ private struct ContentsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(model.item.shortTitle).font(.system(.title2, design: .serif, weight: .medium))
-                    Text(model.item.author).font(.subheadline).opacity(0.6)
+                    Text(model.item.byline).font(.subheadline).opacity(0.6)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 28).padding(.top, 36).padding(.bottom, 20)

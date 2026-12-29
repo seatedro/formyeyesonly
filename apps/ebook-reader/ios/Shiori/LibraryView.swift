@@ -6,6 +6,8 @@ struct LibraryView: View {
     @State private var choosing = false
     @State private var reading: LibraryItem?
     @State private var removing: LibraryItem?
+    @State private var detailing: LibraryItem?
+    @State private var opened: Series?
 
     var body: some View {
         @Bindable var library = library
@@ -15,14 +17,19 @@ struct LibraryView: View {
                 if let current = library.items.first {
                     Button { reading = current } label: { CurrentBook(item: current).id(current.id) }
                         .buttonStyle(Pressed())
-                        .contextMenu { removeButton(current) }
+                        .contextMenu { menu(current) }
                         .padding(.top, 20)
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 220), spacing: 26, alignment: .top)], alignment: .leading, spacing: 34) {
-                    ForEach(library.items.dropFirst()) { item in
-                        Button { reading = item } label: { ShelfBook(item: item) }
-                            .buttonStyle(Pressed())
-                            .contextMenu { removeButton(item) }
+                    ForEach(Shelf.arranged(library.items)) { thing in
+                        switch thing {
+                        case .book(let item):
+                            Button { reading = item } label: { ShelfBook(item: item) }
+                                .buttonStyle(Pressed())
+                                .contextMenu { menu(item) }
+                        case .series(let series):
+                            Button { opened = series } label: { SeriesStack(series: series) }.buttonStyle(Pressed())
+                        }
                     }
                 }
                 .padding(.top, 52)
@@ -38,6 +45,14 @@ struct LibraryView: View {
             if case .success(let urls) = result { Task { await library.add(urls) } }
         }
         .fullScreenCover(item: $reading) { ReaderView(item: $0) }
+        .sheet(item: $detailing) { DetailsView(id: $0.id) }
+        .sheet(item: $opened) { series in
+            SeriesView(name: series.name) { item in
+                opened = nil
+                // The reader can only come up once the sheet has gone.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { reading = item }
+            }
+        }
         .confirmationDialog("Remove this book?", isPresented: Binding { removing != nil } set: { if !$0 { removing = nil } }, titleVisibility: .visible, presenting: removing) { item in
             Button("Remove Book", role: .destructive) { library.remove(item) }
         } message: { Text("“\($0.title)”, your place and your highlights will be deleted from this iPhone.") }
@@ -70,7 +85,8 @@ struct LibraryView: View {
         .padding(40)
     }
 
-    private func removeButton(_ item: LibraryItem) -> some View {
+    @ViewBuilder private func menu(_ item: LibraryItem) -> some View {
+        Button("Details", systemImage: "info.circle") { detailing = item }
         Button("Remove", systemImage: "trash", role: .destructive) { removing = item }
     }
 }
@@ -83,7 +99,7 @@ private struct CurrentBook: View {
         VStack(spacing: 0) {
             Cover(item: item).frame(width: 196).shadow(color: .black.opacity(0.22), radius: 26, y: 18)
             Text(item.shortTitle).font(.system(.title, design: .serif, weight: .medium)).lineLimit(3).minimumScaleFactor(0.75).padding(.top, 30)
-            Text(item.author).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).padding(.top, 5)
+            Text(item.byline).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).padding(.top, 5)
             if item.opened != nil {
                 HStack(spacing: 12) {
                     ProgressLine(value: item.progress).frame(width: 120)
@@ -107,7 +123,7 @@ private struct Glow: View {
     /// With the book it belongs to, so that one book never shows another's.
     @State private var loaded: (id: String, image: UIImage?)?
 
-    private var image: UIImage? { loaded?.id == item.id ? loaded?.image : nil }
+    private var image: UIImage? { loaded?.id == item.cover.path ? loaded?.image : nil }
 
     var body: some View {
         Color.clear.frame(height: 620).overlay {
@@ -119,9 +135,9 @@ private struct Glow: View {
         .offset(y: -120)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .task(id: item.id) {
-            guard item.hasCover else { return }
-            let id = item.id
+        .task(id: item.cover.path) {
+            guard item.showsCover else { return }
+            let id = item.cover.path
             let small = await UIImage(contentsOfFile: item.cover.path)?.byPreparingThumbnail(ofSize: CGSize(width: 60, height: 90))
             if !Task.isCancelled { withAnimation(.easeOut(duration: 0.4)) { loaded = (id, small) } }
         }
@@ -136,7 +152,7 @@ private struct ShelfBook: View {
             Cover(item: item)
             Text(item.shortTitle).font(.system(.callout, design: .serif, weight: .medium)).lineLimit(2).multilineTextAlignment(.leading).padding(.top, 14)
             HStack(spacing: 6) {
-                Text(item.author.isEmpty ? "Unknown author" : item.author).lineLimit(1)
+                Text(item.byline.isEmpty ? "Unknown author" : item.byline).lineLimit(1)
                 Spacer(minLength: 0)
                 if item.progress > 0 { Text(item.progress, format: .percent.precision(.fractionLength(0))).monospacedDigit() }
             }
@@ -167,24 +183,24 @@ struct Cover: View {
     /// With the book it belongs to, so that one book never shows another's.
     @State private var loaded: (id: String, image: UIImage?)?
 
-    private var image: UIImage? { loaded?.id == item.id ? loaded?.image : nil }
+    private var image: UIImage? { loaded?.id == item.cover.path ? loaded?.image : nil }
 
     var body: some View {
         Group {
-            if item.hasCover {
+            if item.showsCover {
                 // Every cover gets the same shape, so that they stand level. Most lose only a sliver.
                 Color.primary.opacity(0.06).aspectRatio(2 / 3, contentMode: .fit).overlay { if let image { Image(uiImage: image).resizable().scaledToFill() } }
             } else {
-                ClothCover(title: item.shortTitle, author: item.author)
+                ClothCover(title: item.shortTitle, author: item.byline)
             }
         }
         .overlay { LinearGradient(stops: [.init(color: .white.opacity(0.18), location: 0), .init(color: .black.opacity(0.14), location: 0.025), .init(color: .clear, location: 0.06)], startPoint: .leading, endPoint: .trailing) }
         .clipShape(.rect(cornerRadius: 3))
         .overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(.primary.opacity(0.1), lineWidth: 0.5) }
         .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
-        .task(id: item.id) {
-            guard item.hasCover, image == nil else { return }
-            let id = item.id, ready = await UIImage(contentsOfFile: item.cover.path)?.byPreparingForDisplay()
+        .task(id: item.cover.path) {
+            guard item.showsCover, image == nil else { return }
+            let id = item.cover.path, ready = await UIImage(contentsOfFile: item.cover.path)?.byPreparingForDisplay()
             if !Task.isCancelled { loaded = (id, ready) }
         }
         .accessibilityHidden(true)
@@ -207,6 +223,7 @@ private struct ClothCover: View {
                 Spacer(minLength: 0)
                 Text(author).font(.system(size: 6.5 * unit, weight: .medium)).opacity(0.75).lineLimit(2)
             }
+            .multilineTextAlignment(.leading)
             .foregroundStyle(Color(argb: 0xfff2efe8))
             .padding(EdgeInsets(top: 14 * unit, leading: 13 * unit, bottom: 12 * unit, trailing: 20 * unit))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
