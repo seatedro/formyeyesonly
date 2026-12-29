@@ -13,3 +13,4 @@ INFOPLIST_KEY_UILaunchScreen_Generation = YES
 INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait
 SWIFT_OBJC_BRIDGING_HEADER = Starboard/Landscape.h
 GCC_OPTIMIZATION_LEVEL = 3
+CODE_SIGN_ENTITLEMENTS = Booking.entitlements

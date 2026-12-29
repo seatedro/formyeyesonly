@@ -3,9 +3,11 @@ import SwiftUI
 struct FlightList: View {
     @State var flights: [Flight]
     @State var selected: String
+    @Binding var shared: [Booking]
     let save: ([Flight], String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var editing: Flight?
+    @State private var importing = false
 
     var body: some View {
         NavigationStack {
@@ -48,6 +50,7 @@ struct FlightList: View {
                             Button("Edit") { editing = flight }.tint(.blue)
                         }
                     }
+                    Button("Import booking",systemImage:"envelope") { importing = true }
                     Button("Add flight",systemImage:"plus") {
                         editing = Flight(id:UUID(),number:"",origin:"",destination:"",
                                          departure:Date(),arrival:Date().addingTimeInterval(7200))
@@ -58,6 +61,17 @@ struct FlightList: View {
             }
             .navigationTitle("My flights")
             .toolbar { Button("Done") { dismiss() } }
+            .onAppear { importing = !shared.isEmpty }
+            .onChange(of:shared.first?.id) { if !shared.isEmpty { importing = true } }
+            .sheet(isPresented:$importing,onDismiss:{ shared = [] }) {
+                ImportView(flights:flights,bookings:shared) { additions in
+                    guard let first = additions.first else { return }
+                    flights.insert(contentsOf:additions,at:0)
+                    selected = first.id.uuidString
+                    save(flights,selected)
+                    importing = false
+                }
+            }
             .sheet(item:$editing) { flight in
                 Editor(draft:flight) { updated in
                     flights.removeAll { $0.id == updated.id }
@@ -71,7 +85,7 @@ struct FlightList: View {
     }
 }
 
-private struct Editor: View {
+struct Editor: View {
     @State var draft: Flight
     let save: (Flight) -> Void
     @Environment(\.dismiss) private var dismiss
