@@ -95,6 +95,7 @@ struct SeriesView: View {
     let name: String
     var onRead: (LibraryItem) -> Void
     @Environment(Library.self) private var library
+    @State private var detailing: LibraryItem?
 
     var body: some View {
         let books = library.items.filter { $0.series.map(Series.key) == Series.key(name) }
@@ -106,8 +107,13 @@ struct SeriesView: View {
                     Text(current.byline).font(.subheadline).foregroundStyle(.secondary).padding(.top, 4)
                     VStack(alignment: .leading, spacing: 26) {
                         ForEach(series.books) { item in
-                            Button { onRead(item) } label: { row(item, note: item.finished ? "Finished" : item.id == current.id ? (item.opened == nil ? "Start here" : "\(Int((item.progress * 100).rounded()))% read") : item.id == next?.id ? "Next" : item.progress > 0.005 ? "\(Int((item.progress * 100).rounded()))% read" : nil, strong: item.id == current.id) }
-                                .buttonStyle(Pressed())
+                            HStack(spacing: 0) {
+                                Button { onRead(item) } label: { row(item, note: item.finished ? "Finished" : item.id == current.id ? (item.opened == nil ? "Start here" : "\(Int((item.progress * 100).rounded()))% read") : item.id == next?.id ? "Next" : item.progress > 0.005 ? "\(Int((item.progress * 100).rounded()))% read" : nil, strong: item.id == current.id) }
+                                    .buttonStyle(Pressed())
+                                Button { detailing = item } label: { Image(systemName: "info.circle").font(.system(size: 20)).frame(width: 44, height: 44).contentShape(.rect) }
+                                    .buttonStyle(Pressed())
+                                    .accessibilityLabel("Details of \(item.shortTitle)")
+                            }
                         }
                     }
                     .padding(.top, 32)
@@ -118,6 +124,7 @@ struct SeriesView: View {
         }
         .presentationBackground(Color("Shelf"))
         .presentationDragIndicator(.visible)
+        .sheet(item: $detailing) { DetailsView(id: $0.id) }
     }
 
     private func row(_ item: LibraryItem, note: String?, strong: Bool) -> some View {
