@@ -1,0 +1,512 @@
+/// An open folder: its photos, what is selected and shown, and every change made to it with undo.
+/// Both apps drive this and draw what it says.
+namespace rawcore
+
+priv const RAW_KINDS: [str; 19] = [
+    "3fr", "arw", "cr2", "cr3", "crw", "dng", "erf", "fff", "iiq", "mos", "mrw", "nef", "nrw", "orf", "pef", "raf", "rw2", "rwl", "srw",
+]
+
+pub const UNDO_STEPS: u64 = 200
+
+pub struct Photo {
+    pub name: str
+    pub state: State
+    /// What its sidecar says.
+    priv saved: State
+    /// Known once the photo has been read.
+    pub shot: Option<Shot>
+    /// Its sidecar can't be read, so it can't be changed either.
+    pub problem: Option<SidecarError>
+    pub selected: bool
+    /// Its sidecar is in the app's own folder, because the photo's folder can't be written.
+    priv kept_apart: bool
+    /// Changes whenever the photo must be drawn again.
+    pub stamp: u64
+}
+
+@derive(Copy, Eq)
+pub enum Flag { All, Unrejected, Rejected }
+
+@derive(Copy, Eq)
+pub struct Filter {
+    pub stars: u32 = 0
+    pub flag: Flag = .All
+}
+
+/// Which photos an action changes: the open one, or all that are selected.
+@derive(Copy, Eq)
+pub enum Reach { Open, Selected }
+
+@derive(Copy)
+priv struct Change { photo: u32, before: State, after: State }
+
+pub struct Library {
+    pub folder: str
+    /// The app's own folder for sidecars that can't be saved beside their photos. Empty for none.
+    priv apart: str
+    pub photos: Vec<Photo>
+    /// The photos the filter lets through, in order.
+    pub shown: Vec<u32>
+    pub filter: Filter
+    /// The open photo, and the one the arrow keys move from.
+    pub open: Option<u32>
+    priv anchor: u32
+    priv done: Vec<Vec<Change>>
+    priv undone: Vec<Vec<Change>>
+    /// The photos of a drag still going on, as they were before it.
+    priv held: Vec<Change>
+    priv unsaved: Vec<u32>
+    priv stuck: Vec<u32>
+    pub copied: Option<(Edits, u32)>
+    priv stamps: u64
+}
+
+pub fn no_library() -> Library {
+    Library {
+        folder: "", apart: "", photos: [], shown: [], filter: Filter {}, open: .None, anchor: 0, done: [], undone: [],
+        held: [], unsaved: [], stuck: [], copied: .None, stamps: 0,
+    }
+}
+
+priv fn lower(s: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(s) { if b < 128 { out.push_byte(if std.text.is_ascii_upper(b) { b + 32 } else { b }) } }
+    out
+}
+
+pub fn is_raw_name(name: str) -> bool {
+    if name.starts_with(".") { return false }
+    let dot: Option<u64> = .None
+    for i in 0..name.len() { if name.byte(i) == 46 { dot = .Some(i) } }
+    let .Some(at) = dot else { return false }
+    let kind = lower(name[at + 1..name.len()].clone())
+    for k in RAW_KINDS { if k == kind { return true } }
+    false
+}
+
+/// A short name for a folder's sidecars in the app's own folder.
+priv fn folder_mark(folder: str) -> str {
+    let digits = "0123456789abcdef"
+    let h: u64 = 0xcbf29ce484222325
+    for b in std.bytes.of_str(folder) { h = (h ^ b.to_u64()).wrapping_mul(0x100000001b3) }
+    let out = ""
+    for i in 0u32..16 { out.push_byte(digits.byte(h >> (60 - i * 4) & 15)) }
+    out
+}
+
+pub fn Library.path_of(lib: Library, i: u32) -> str { std.path.join(lib.folder, lib.photos[i.to_u64()].name) }
+
+priv fn apart_path(lib: Library, name: str) -> str { sidecar_path(std.path.join(std.path.join(lib.apart, folder_mark(lib.folder)), name)) }
+
+/// Reads the folder's RAW photos and their sidecars. Nothing is written.
+pub fn open_folder(folder: str, apart: str) -> Library needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(folder)?
+    let lib = no_library()
+    lib.folder = folder.clone()
+    lib.apart = apart.clone()
+    let sidecars = Set.new<str>()
+    for e in entries { if e.name.ends_with(SUFFIX) { sidecars.insert(e.name.clone()) } }
+    let set_apart = Set.new<str>()
+    if apart.len() > 0 {
+        let more = std.sys.Fs.list(std.path.join(apart, folder_mark(folder))) catch { std.sys.IoError { .. } => [] }
+        for e in more { set_apart.insert(e.name.clone()) }
+    }
+    for e in entries {
+        if e.kind is .Dir || !is_raw_name(e.name) { continue }
+        let own = "${e.name}${SUFFIX}"
+        // One kept apart is newer than the one it could not replace.
+        let is_apart = set_apart.contains(own)
+        let path = if is_apart { apart_path(lib, e.name) } else { sidecar_path(std.path.join(folder, e.name)) }
+        let problem: Option<SidecarError> = .None
+        let state = if is_apart || sidecars.contains(own) {
+            try { load_sidecar(path)? } catch { SidecarError.Missing => no_state(), e => { problem = .Some(e); no_state() } }
+        } else { no_state() }
+        lib.photos.push(Photo { name: e.name.clone(), state, saved: state, shot: .None, problem, selected: false, kept_apart: is_apart, stamp: 0 })
+    }
+    lib.photos.sort_by { (a: Photo, b: Photo) -> std.Ordering =>
+        let order = std.text.cmp(lower(a.name), lower(b.name))
+        if order is .Equal { std.text.cmp(a.name, b.name) } else { order }
+    }
+    lib.refilter()
+    if lib.shown.len() > 0 { lib.select_only(lib.shown[0]) }
+    lib
+}
+
+priv fn passes(f: Filter, s: State) -> bool {
+    if s.rating < f.stars { return false }
+    match f.flag {
+        .All => true
+        .Unrejected => s.rejected == 0
+        .Rejected => s.rejected != 0
+    }
+}
+
+priv fn Library.refilter(mut lib: Library) {
+    lib.shown.clear()
+    for i in 0..lib.photos.len() { if passes(lib.filter, lib.photos[i].state) { lib.shown.push(i.to_u32()) } }
+}
+
+/// Photos the filter hides are no longer selected.
+pub fn Library.set_filter(mut lib: Library, filter: Filter) {
+    lib.filter = filter
+    lib.refilter()
+    for p in mut lib.photos { if !passes(filter, p.state) { p.selected = false } }
+    if lib.open is .Some(i) { if passes(filter, lib.photos[i.to_u64()].state) { return } }
+    lib.open = .None
+    if lib.shown.len() > 0 { lib.select_only(lib.shown[0]) }
+}
+
+// Selection.
+
+pub fn Library.select_only(mut lib: Library, i: u32) {
+    for p in mut lib.photos { p.selected = false }
+    lib.photos[i.to_u64()].selected = true
+    lib.open = .Some(i)
+    lib.anchor = i
+}
+
+pub fn Library.select_toggle(mut lib: Library, i: u32) {
+    let p = i.to_u64()
+    lib.photos[p].selected = !lib.photos[p].selected
+    lib.open = .Some(i)
+    lib.anchor = i
+}
+
+/// Selects everything shown between the last photo picked and `i`.
+pub fn Library.select_to(mut lib: Library, i: u32) {
+    let from = std.num.min(lib.anchor, i)
+    let to = std.num.max(lib.anchor, i)
+    for p in mut lib.photos { p.selected = false }
+    for s in lib.shown { if s >= from && s <= to { lib.photos[s.to_u64()].selected = true } }
+    lib.open = .Some(i)
+}
+
+/// Selects every photo shown, or only the open one when all of them already are.
+pub fn Library.select_all(mut lib: Library) {
+    let all = lib.selected_count() == lib.shown.len()
+    if all { if lib.open is .Some(i) { lib.select_only(i); return } }
+    for s in lib.shown { lib.photos[s.to_u64()].selected = true }
+}
+
+pub fn Library.selected_count(lib: Library) -> u64 {
+    let n: u64 = 0
+    for p in lib.photos { if p.selected { n += 1 } }
+    n
+}
+
+/// The photo `by` places along from the open one, stopping at the ends. A photo the filter has since
+/// hidden still has neighbours.
+pub fn Library.neighbour(lib: Library, by: i64) -> Option<u32> {
+    let n = lib.shown.len().to_i64()
+    if n == 0 { return .None }
+    let .Some(open) = lib.open else { return .Some(lib.shown[0]) }
+    let at: i64 = 0
+    while at < n && lib.shown[at.to_u64()] < open { at += 1 }
+    let there = at < n && lib.shown[at.to_u64()] == open
+    let to = if there || by <= 0 { at + by } else { at + by - 1 }
+    .Some(lib.shown[std.num.clamp(to, 0, n - 1).to_u64()])
+}
+
+/// Moves to a neighbour, growing the selection when `extend` is set.
+pub fn Library.step(mut lib: Library, by: i64, extend: bool) {
+    if lib.neighbour(by) is .Some(i) { if extend { lib.select_to(i) } else { lib.select_only(i) } }
+}
+
+/// The photos an action with this reach changes. Those whose sidecars can't be read are left out.
+pub fn Library.targets(lib: Library, reach: Reach) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if reach is .Selected {
+        for i in 0..lib.photos.len() { if lib.photos[i].selected && lib.photos[i].problem is .None { out.push(i.to_u32()) } }
+    }
+    if reach is .Open || out.is_empty() && lib.selected_count() == 0 {
+        if lib.open is .Some(i) { if lib.photos[i.to_u64()].problem is .None { out.push(i) } }
+    }
+    out
+}
+
+pub fn Library.shot_of(lib: Library, i: u32) -> Shot { lib.photos[i.to_u64()].shot ?? unknown_shot() }
+
+pub fn Library.set_shot(mut lib: Library, i: u32, shot: Shot) {
+    if lib.photos[i.to_u64()].shot == .Some(shot) { return }
+    lib.photos[i.to_u64()].shot = .Some(shot)
+    lib.touch(i)
+}
+
+// Changes.
+
+/// Marks a photo as needing to be drawn again.
+priv fn Library.touch(mut lib: Library, i: u32) {
+    lib.stamps += 1
+    lib.photos[i.to_u64()].stamp = lib.stamps
+}
+
+priv fn Library.put(mut lib: Library, i: u32, state: State) {
+    if lib.photos[i.to_u64()].state == state { return }
+    lib.photos[i.to_u64()].state = state
+    lib.touch(i)
+}
+
+priv fn Library.mark_unsaved(mut lib: Library, i: u32) { if !lib.unsaved.contains(i) { lib.unsaved.push(i) } }
+
+/// Records changes already made as one step to undo.
+priv fn Library.record(mut lib: Library, move step: Vec<Change>) {
+    step.retain { c => c.before != c.after }
+    if step.is_empty() { return }
+    let sorting = false
+    for c in step {
+        lib.mark_unsaved(c.photo)
+        if c.before.rating != c.after.rating || c.before.rejected != c.after.rejected { sorting = true }
+    }
+    lib.done.push(move step)
+    if lib.done.len() > UNDO_STEPS { let _ = lib.done.remove(0) ?? [] }
+    lib.undone.clear()
+    if sorting { lib.refilter() }
+}
+
+/// Changes photos in one step.
+priv fn Library.change(mut lib: Library, reach: Reach, f: (State, Shot) -> State) {
+    lib.settle()
+    let step: Vec<Change> = []
+    for i in lib.targets(reach) {
+        let before = lib.photos[i.to_u64()].state
+        let after = f(before, lib.shot_of(i))
+        lib.put(i, after)
+        step.push(Change { photo: i, before, after })
+    }
+    lib.record(move step)
+}
+
+/// Rates photos. Giving the only star count they all have takes it away again.
+pub fn Library.rate(mut lib: Library, reach: Reach, stars: u32) {
+    let same = true
+    for i in lib.targets(reach) { if lib.photos[i.to_u64()].state.rating != stars { same = false } }
+    let to = if same { 0 } else { std.num.min(stars, 5) }
+    lib.change(reach, { (s: State, _shot: Shot) -> State => State { rating: to, ..s } })
+}
+
+/// Rejects photos, or takes them all back when every one is rejected.
+pub fn Library.toggle_rejected(mut lib: Library, reach: Reach) {
+    let all = true
+    for i in lib.targets(reach) { if lib.photos[i.to_u64()].state.rejected == 0 { all = false } }
+    let to: u32 = if all { 0 } else { 1 }
+    lib.change(reach, { (s: State, _shot: Shot) -> State => State { rejected: to, ..s } })
+}
+
+pub fn Library.reset(mut lib: Library, reach: Reach) {
+    lib.change(reach, { (s: State, _shot: Shot) -> State => State { edits: no_edits(), ..s } })
+}
+
+pub fn Library.reset_field(mut lib: Library, reach: Reach, field: Field) {
+    lib.change(reach, { (s: State, shot: Shot) -> State => State { edits: without_field(s.edits, field, shot), ..s } })
+}
+
+pub fn Library.turn(mut lib: Library, reach: Reach, clockwise: bool) {
+    lib.change(reach, { (s: State, _shot: Shot) -> State => State { edits: turn(s.edits, clockwise), ..s } })
+}
+
+/// Sets groups of edits. A crop is fitted to each photo's own shape.
+pub fn Library.apply(mut lib: Library, reach: Reach, edits: Edits, groups: u32) {
+    lib.change(reach, { (s: State, shot: Shot) -> State =>
+        let e = copy_groups(edits, s.edits, groups)
+        State { edits: if groups & GROUP_CROP != 0 { fit_crop(e, shot) } else { e }, ..s }
+    })
+}
+
+/// Replaces the open photo's edits as one step.
+pub fn Library.set_edits(mut lib: Library, edits: Edits) {
+    lib.change(.Open, { (s: State, _shot: Shot) -> State => State { edits: clamp_edits(edits), ..s } })
+}
+
+pub fn Library.copy_edits(mut lib: Library, groups: u32) {
+    if lib.open is .Some(i) { lib.copied = .Some((lib.photos[i.to_u64()].state.edits, groups)) }
+}
+
+pub fn Library.paste(mut lib: Library, reach: Reach) {
+    if lib.copied is .Some(pair) {
+        let (edits, groups) = pair
+        lib.apply(reach, edits, groups)
+    }
+}
+
+/// Puts the look of the photo before on the open one.
+pub fn Library.paste_previous(mut lib: Library) {
+    let .Some(open) = lib.open else { return }
+    let .Some(from) = lib.neighbour(-1) else { return }
+    if from == open { return }
+    lib.apply(.Open, lib.photos[from.to_u64()].state.edits, GROUPS_LOOK)
+}
+
+// Drags: `hold`, any number of live changes, then `settle` or `let_go`.
+
+/// Starts a drag that changes these photos until `settle` or `let_go`.
+pub fn Library.hold(mut lib: Library, reach: Reach) {
+    lib.settle()
+    for i in lib.targets(reach) {
+        let s = lib.photos[i.to_u64()].state
+        lib.held.push(Change { photo: i, before: s, after: s })
+    }
+}
+
+pub fn Library.is_holding(lib: Library) -> bool { lib.held.len() > 0 }
+
+/// The held photo's edits as they were before the drag.
+pub fn Library.held_edits(lib: Library) -> Option<Edits> { if lib.held.len() > 0 { .Some(lib.held[0].before.edits) } else { .None } }
+
+/// Moves one value of every held photo by the same amount from where each one started.
+pub fn Library.drag_field(mut lib: Library, field: Field, by: f32) {
+    for k in 0..lib.held.len() {
+        let c = lib.held[k]
+        let shot = lib.shot_of(c.photo)
+        let now = lib.photos[c.photo.to_u64()].state
+        // A second value dragged at the same time keeps what it has.
+        let value = field_value(c.before.edits, field, shot) + by
+        lib.put(c.photo, State { edits: with_field(now.edits, field, value, shot), ..now })
+    }
+}
+
+/// Changes every held photo from where it started.
+pub fn Library.drag_edits(mut lib: Library, f: (Edits, Shot) -> Edits) {
+    for k in 0..lib.held.len() {
+        let c = lib.held[k]
+        lib.put(c.photo, State { edits: f(c.before.edits, lib.shot_of(c.photo)), ..c.before })
+    }
+}
+
+/// Keeps a drag, as one step to undo.
+pub fn Library.settle(mut lib: Library) {
+    if lib.held.is_empty() { return }
+    let step = std.mem.take(mut lib.held)
+    for c in mut step { c.after = lib.photos[c.photo.to_u64()].state }
+    lib.record(move step)
+}
+
+/// Puts every held photo back.
+pub fn Library.let_go(mut lib: Library) {
+    let step = std.mem.take(mut lib.held)
+    for c in step { lib.put(c.photo, c.before) }
+}
+
+pub fn Library.can_undo(lib: Library) -> bool { lib.done.len() > 0 }
+pub fn Library.can_redo(lib: Library) -> bool { lib.undone.len() > 0 }
+
+/// Takes back the last step and opens a photo it changed.
+pub fn Library.undo(mut lib: Library) {
+    lib.settle()
+    let step = lib.done.pop() ?? return
+    for c in step { lib.put(c.photo, c.before) }
+    lib.after_step(step)
+    lib.undone.push(move step)
+}
+
+pub fn Library.redo(mut lib: Library) {
+    lib.settle()
+    let step = lib.undone.pop() ?? return
+    for c in step { lib.put(c.photo, c.after) }
+    lib.after_step(step)
+    lib.done.push(move step)
+}
+
+priv fn Library.after_step(mut lib: Library, step: Vec<Change>) {
+    let here = false
+    for c in step {
+        lib.mark_unsaved(c.photo)
+        if lib.open == .Some(c.photo) { here = true }
+    }
+    lib.refilter()
+    if !here { lib.select_only(step[0].photo) }
+}
+
+// Saving.
+
+/// Whether a change is still waiting to be saved.
+pub fn Library.has_unsaved(lib: Library) -> bool { lib.unsaved.len() > 0 }
+
+/// Photos whose last change could not be saved anywhere.
+pub fn Library.stuck_count(lib: Library) -> u64 { lib.stuck.len() }
+
+/// Whether some sidecars are in the app's own folder rather than beside their photos.
+pub fn Library.has_kept_apart(lib: Library) -> bool {
+    for p in lib.photos { if p.kept_apart { return true } }
+    false
+}
+
+/// Saves up to `most` changed photos beside themselves, or in the app's own folder when that can't be
+/// written. Photos in a drag wait for its end.
+pub fn Library.save_some(mut lib: Library, most: u64) needs { std.sys.Fs } {
+    let todo = std.mem.take(mut lib.unsaved)
+    let left = most
+    for i in todo {
+        let p = i.to_u64()
+        let dragging = false
+        for c in lib.held { if c.photo == i { dragging = true } }
+        if dragging || left == 0 {
+            lib.unsaved.push(i)
+            continue
+        }
+        let state = lib.photos[p].state
+        if state == lib.photos[p].saved && !lib.stuck.contains(i) { continue }
+        left -= 1
+        let beside = sidecar_path(lib.path_of(i))
+        let kept = apart_path(lib, lib.photos[p].name)
+        let trouble = try { save_sidecar(beside, state)?; Option<SidecarError>.None } catch { e => .Some(e) }
+        if trouble is .None {
+            if lib.photos[p].kept_apart { std.sys.Fs.remove(kept) catch { std.sys.IoError { .. } => {} } }
+            lib.photos[p].kept_apart = false
+        } else if trouble == .Some(.Io) && lib.apart.len() > 0 {
+            trouble = try {
+                std.sys.Fs.make_dir_all(std.path.parent(kept) ?? lib.apart.clone()) catch { std.sys.IoError { .. } => fail SidecarError.Io }
+                save_sidecar(kept, state)?
+                Option<SidecarError>.None
+            } catch { e => .Some(e) }
+            if trouble is .None { lib.photos[p].kept_apart = true }
+        }
+        lib.stuck.retain { s => s != i }
+        if trouble is .Some(e) {
+            lib.stuck.push(i)
+            if e is .Newer | .Malformed { lib.photos[p].problem = .Some(e) }
+        } else { lib.photos[p].saved = state }
+    }
+}
+
+/// Tries again to save what could not be saved.
+pub fn Library.retry(mut lib: Library) { for i in lib.stuck.clone() { lib.mark_unsaved(i) } }
+
+/// Reads the open photo's sidecar again, in case another device changed it. Only a photo with nothing
+/// waiting to be saved is read.
+pub fn Library.reread(mut lib: Library, i: u32) needs { std.sys.Fs } {
+    let p = i.to_u64()
+    if lib.unsaved.contains(i) || lib.stuck.contains(i) || lib.photos[p].kept_apart || lib.is_holding() { return }
+    let fresh = try { Option.Some(load_sidecar(sidecar_path(lib.path_of(i)))?) } catch { _ => Option<State>.None }
+    if fresh is .Some(state) {
+        if state == lib.photos[p].saved { return }
+        lib.photos[p].saved = state
+        lib.put(i, state)
+        lib.refilter()
+    }
+}
+
+// Exports.
+
+priv fn stem_of(name: str) -> str {
+    let at = name.len()
+    for i in 0..name.len() { if name.byte(i) == 46 && i > 0 { at = i } }
+    name[0..at].clone()
+}
+
+/// A path for each photo's JPEG in `folder` that nothing has yet, not even another of these.
+pub fn Library.export_paths(lib: Library, photos: Vec<u32>, folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let taken = Set.new<str>()
+    let out: Vec<str> = []
+    for i in photos {
+        let stem = stem_of(lib.photos[i.to_u64()].name)
+        let name = "$stem.jpg"
+        let n: u64 = 2
+        while taken.contains(lower(name)) || (std.sys.Fs.exists(std.path.join(folder, name)) ?? true) && n < 10000 {
+            name = "$stem-$n.jpg"
+            n += 1
+        }
+        taken.insert(lower(name))
+        out.push(std.path.join(folder, name))
+    }
+    out
+}

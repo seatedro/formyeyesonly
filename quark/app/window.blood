@@ -4,7 +4,25 @@ pub struct WindowOptions {
     pub title: str
     pub width: f32 = 800.0
     pub height: f32 = 600.0
+    pub min_width: f32 = 0.0
+    pub min_height: f32 = 0.0
+    pub theme: quark.ui.Theme = quark.ui.Theme.default_dark()
+    /// Font slots from `ui.FACE_USER` up, each with a family name or a font file's path.
+    pub fonts: Vec<(u8, str)> = []
 }
+
+/// The part of the window in `mac/window.m`.
+pub extern service MacWindow {
+    /// Takes dropped and opened files for the front window, and wakes `handle` for them and for `quark_wake`.
+    fn attach(handle: u64) = "quark_window_attach"
+    /// Copies the next waiting path if it fits and returns its length, or 0 when there is none.
+    fn next_file(mut out: [u8]) -> u64 = "quark_window_next_file"
+}
+
+/// The event `quark_wake` posts, out of the way of `ui`'s own.
+priv const EV_WAKE: u32 = 1000
+
+priv fn ui_theme(t: quark.ui.Theme) -> ui.tokens.Theme { if t.light { .Light } else { .Dark } }
 
 /// Draws the surfaces updates asked for and binds their textures. `ui` samples them in place.
 priv fn draw_surfaces<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut a: UiAdapter<U, A>, mut sh: ui.Window) needs { SurfaceSource, ui.WindowHost, ui.MacUnsafeHost } {
@@ -15,25 +33,156 @@ priv fn draw_surfaces<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Sto
     a.draws.clear()
 }
 
+priv fn carry_out<U, A>(mut a: UiAdapter<U, A>, mut sh: ui.Window) needs { ui.WindowHost } {
+    for r in std.mem.take(mut a.requests) {
+        match r {
+            .Title(title) => { let _ = sh.set_title(title) }
+            .Theme(theme) => { let _ = sh.set_theme(ui_theme(theme)) }
+            .Copy(text) => { let _ = sh.clipboard_write(text) }
+            .Cursor(cursor) => { let _ = sh.set_cursor(cursor) }
+        }
+    }
+}
+
+priv fn scale_of(sh: ui.Window, scene_width: f32) -> f32 needs { ui.WindowHost } {
+    let pixels = sh.pixel_size()
+    if pixels.w == 0 || !(scene_width > 0.0) { 2.0 } else { std.f32.round(pixels.w.to_f32() / scene_width * 4.0) / 4.0 }
+}
+
+priv fn waiting_files() -> Vec<str> needs { MacWindow } {
+    let files: Vec<str> = []
+    let path = Vec.filled<u8>(4096, 0)
+    loop {
+        let n = MacWindow.next_file(mut path.items.slice_mut(0, 4096))
+        if n == 0 { break }
+        if n <= 4096 { files.push(std.text.from_utf8_lossy(path.view_of()[0..n])) }
+    }
+    files
+}
+
+/// Handles one event of the window, and returns false when it should close.
+priv fn handle<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut a: UiAdapter<U, A>, mut scene: ui.Scene<A>, sh: ui.Window, ev: ui.engine.HostEvent) -> bool needs { ui.WindowHost, MacWindow } {
+    if ev.kind == EV_WAKE {
+        let files = waiting_files()
+        if files.len() > 0 { let _ = a.offer(mut scene, .Files(files)) }
+        let _ = a.offer(mut scene, .Woke)
+        return true
+    }
+    let down = ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_TEXT
+    if down || ev.kind == ui.engine.EV_KEY_UP {
+        let code = if ev.kind == ui.engine.EV_TEXT { ev.b } else { ev.a }
+        if code > 0 && a.offer_key(mut scene, ui.engine.mac_key(code), ui.engine.mac_mods(ev.mods), down, ev.mods & ui.engine.MOD_REPEAT != 0) { return true }
+    }
+    sh.route_event(ev, mut scene, mut a)
+}
+
 /// Opens a window for `app` and runs it until the window closes, first giving it `start`. Returns the
 /// exit status: 0, or 2 when the window could not open.
-pub fn run_ui<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(move app: U, start: Option<A>, options: WindowOptions) -> u8 needs { SurfaceSource, ui.WindowHost, ui.MacUnsafeHost } {
-    let sh = ui.Window.open(options.width, options.height, options.title, .Dark, .Standard {})
+pub fn run_ui<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(move app: U, start: Option<A>, options: WindowOptions) -> u8 needs { SurfaceSource, MacWindow, ui.WindowHost, ui.MacUnsafeHost } {
+    run_ui_with<U, A>(move app, start, options) { _ => .None }
+}
+
+/// `run_ui` for an app that needs files or other services, which `update` can't use. An update notes in the
+/// app what it wants; `work` then does it and returns the action that brings the answer, or `.None` when
+/// nothing is left to do. It runs on the main thread after every round of input.
+pub fn run_ui_with<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(move app: U, start: Option<A>, options: WindowOptions, work: (mut U) -> Option<A>) -> u8 needs { SurfaceSource, MacWindow, ui.WindowHost, ui.MacUnsafeHost } {
+    let sh = ui.Window.open(options.width, options.height, options.title, ui_theme(options.theme), .Standard { min_w_pt: options.min_width, min_h_pt: options.min_height })
     if !sh.is_open() { return 2 }
+    for f in options.fonts { let _ = sh.font(f.0, f.1, 0) }
+    MacWindow.attach(sh.host_handle())
     let scene = ui.Scene.new<A>(options.width, options.height)
-    let a = UiAdapter.new<U, A>(move app, quark.ui.Theme.default_dark(), options.width, options.height)
+    let a = UiAdapter.new<U, A>(move app, options.theme, options.width, options.height)
     if start is .Some(action) { ui.dispatch(mut scene, mut a, action.clone()) }
     let events: [ui.engine.HostEvent; 32] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 32]
-    loop {
+    let open = true
+    while open {
+        a.cx.scale = scale_of(sh, scene.vp().w)
         a.sync(mut scene)
+        let rested = a.work(mut scene, work)
+        carry_out(mut a, mut sh)
         draw_surfaces(mut a, mut sh)
         let kind = scene.step_host(a, mut sh)
         if !(kind is .Idle) || sh.has_pending_submit() || sh.needs_active_disarm(scene.wants_frame()) {
             let _ = sh.present(mut scene, kind, scene.wants_frame())
         }
-        let wait: u64 = if scene.wants_frame_now() { 16 } else { 1000 }
-        if !sh.poll_inputs(wait, mut events, mut scene, mut a, ui.OutlineText {}) { break }
+        let wait: u64 = if !rested { 0 } else if scene.wants_frame_now() { 16 } else { 1000 }
+        let n = sh.poll_window(wait, mut events, mut scene, ui.OutlineText {})
+        for i in 0..n { if open && !handle(mut a, mut scene, sh, events[i]) { open = false } }
+        if scene.quit { open = false }
     }
+    let _ = a.offer(mut scene, .Closing)
+    while !a.work(mut scene, work) {}
+    carry_out(mut a, mut sh)
     sh.close()
     0
 }
+
+/// Runs a `UiApp` as a window would, with real fonts, its surfaces and the real renderer, but draws into
+/// memory. No window, Dock icon or application object is made.
+pub struct Offscreen<U, A> {
+    pub adapter: UiAdapter<U, A>
+    pub scene: ui.Scene<A>
+    priv shell: ui.Window
+}
+
+/// `.None` without a GPU.
+pub fn Offscreen.open<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(move app: U, start: Option<A>, options: WindowOptions) -> Option<Offscreen<U, A>> needs { SurfaceSource, ui.WindowHost, ui.MacUnsafeHost } {
+    let sh = ui.Window.open(options.width, options.height, options.title, ui_theme(options.theme), .Headless {})
+    if !sh.is_open() { return .None }
+    for f in options.fonts { let _ = sh.font(f.0, f.1, 0) }
+    let o = Offscreen {
+        adapter: UiAdapter.new<U, A>(move app, options.theme, options.width, options.height)
+        scene: ui.Scene.new<A>(options.width, options.height), shell: sh
+    }
+    if start is .Some(action) { ui.dispatch(mut o.scene, mut o.adapter, action.clone()) }
+    o.settle()
+    .Some(move o)
+}
+
+/// Steps until nothing is left to build. Motion jumps to its end.
+pub fn Offscreen.settle<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut o: Offscreen<U, A>) needs { SurfaceSource, ui.WindowHost, ui.MacUnsafeHost } {
+    o.scene.prefer(.Instant)
+    for _ in 0..4 {
+        o.adapter.sync(mut o.scene)
+        carry_out(mut o.adapter, mut o.shell)
+        draw_surfaces(mut o.adapter, mut o.shell)
+        let kind = o.scene.step_host(o.adapter, mut o.shell)
+        let _ = o.shell.present_offscreen(mut o.scene, kind, false)
+    }
+}
+
+pub fn Offscreen.act<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut o: Offscreen<U, A>, move action: A) needs { SurfaceSource, ui.WindowHost, ui.MacUnsafeHost } {
+    ui.dispatch(mut o.scene, mut o.adapter, action)
+    o.settle()
+}
+
+pub fn Offscreen.offer<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut o: Offscreen<U, A>, event: AppEvent) needs { SurfaceSource, ui.WindowHost, ui.MacUnsafeHost } {
+    let _ = o.adapter.offer(mut o.scene, event)
+    o.settle()
+}
+
+pub fn Offscreen.input<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut o: Offscreen<U, A>, ev: ui.Input) needs { SurfaceSource, ui.WindowHost, ui.MacUnsafeHost } {
+    if !send_input(mut o.adapter, mut o.scene, ev) { o.scene.input(mut o.adapter, ev) }
+    o.settle()
+}
+
+/// Clicks the middle of the element with this test id or id; false when there is none.
+pub fn Offscreen.click_node<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut o: Offscreen<U, A>, name: str) -> bool needs { SurfaceSource, ui.WindowHost, ui.MacUnsafeHost } {
+    let .Some(r) = bounds_of(o.adapter.root, o.scene, name) else { return false }
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    o.input(.Move { x, y })
+    o.input(.Down { x, y })
+    o.input(.Up { x, y })
+    true
+}
+
+/// Does the app's work as `run_ui_with` would.
+pub fn Offscreen.work<U: UiApp<A>, A: quark.ui.InputAction + std.Clone + std.Storable>(mut o: Offscreen<U, A>, work: (mut U) -> Option<A>) needs { SurfaceSource, ui.WindowHost, ui.MacUnsafeHost } {
+    while !o.adapter.work(mut o.scene, work) {}
+    o.settle()
+}
+
+/// Writes what the window would show to a PNG file.
+pub fn Offscreen.picture<U, A>(o: Offscreen<U, A>, path: str) -> bool needs { ui.WindowHost } { o.shell.screenshot(path) }
+
+pub fn Offscreen.close<U, A>(mut o: Offscreen<U, A>) needs { ui.WindowHost } { o.shell.close() }

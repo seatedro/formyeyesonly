@@ -12,6 +12,8 @@ pub enum AnyElement<A> {
     Slider(Slider)
     TextInput(TextInput)
     Surface(Surface)
+    Symbol(Symbol)
+    Plot(Plot)
 }
 
 pub trait IntoAnyElement<A> {
@@ -32,12 +34,29 @@ pub struct Div<A> {
     priv test_id: Option<str>
     priv role: SemanticRole
     priv label: Option<str>
+    priv selected: Option<bool>
+    /// Receives the pointer as `InputAction.pointer`.
+    priv pointer: bool
+    /// Where it sits in a `stack`, from the top left.
+    priv place: Option<(f32, f32)>
+    priv scrolls: bool
+    priv layer: Option<Layer>
+}
+
+/// Above everything else in the window.
+@derive(Copy, Eq)
+pub enum Layer {
+    /// What lies under it stays usable.
+    Floating
+    /// Takes all clicks and keys, as a sheet does.
+    Modal
 }
 
 pub fn div<A>() -> Div<A> {
     Div {
         style: quark.ElementStyle {}, hover: .None, children: [], on_click: .None
         id: .None, key: .None, test_id: .None, role: .None, label: .None
+        selected: .None, pointer: false, place: .None, scrolls: false, layer: .None
     }
 }
 
@@ -46,6 +65,8 @@ impl<A> IntoAnyElement<A> for VirtualList<A> { fn into_any(move e: VirtualList<A
 impl<A> IntoAnyElement<A> for Slider { fn into_any(move e: Slider) -> AnyElement<A> { .Slider(move e) } }
 impl<A> IntoAnyElement<A> for TextInput { fn into_any(move e: TextInput) -> AnyElement<A> { .TextInput(move e) } }
 impl<A> IntoAnyElement<A> for Surface { fn into_any(move e: Surface) -> AnyElement<A> { .Surface(e) } }
+impl<A> IntoAnyElement<A> for Symbol { fn into_any(move e: Symbol) -> AnyElement<A> { .Symbol(move e) } }
+impl<A> IntoAnyElement<A> for Plot { fn into_any(move e: Plot) -> AnyElement<A> { .Plot(move e) } }
 impl<A> IntoAnyElement<A> for TextElement { fn into_any(move e: TextElement) -> AnyElement<A> { .Text(move e) } }
 impl<A> IntoAnyElement<A> for AnyElement<A> { fn into_any(move e: AnyElement<A>) -> AnyElement<A> { e } }
 
@@ -90,6 +111,25 @@ pub fn Div.test_id<A>(move d: Div<A>, move id: str) -> Div<A> { d.test_id = .Som
 pub fn Div.semantic_role<A>(move d: Div<A>, role: SemanticRole) -> Div<A> { d.role = role; d }
 pub fn Div.accessibility_label<A>(move d: Div<A>, move label: str) -> Div<A> { d.label = .Some(move label); d }
 
+/// Marks one of several choices as chosen, for assistive tech.
+pub fn Div.selected<A>(move d: Div<A>, on: bool) -> Div<A> { d.selected = .Some(on); d }
+
+/// Sends what the pointer does over this element, and while it is held anywhere, to
+/// `InputAction.pointer` under the element's `id`. A press on it doesn't reach `on_click`.
+pub fn Div.on_pointer<A>(move d: Div<A>, move id: str) -> Div<A> { d.id = .Some(move id); d.pointer = true; d }
+
+/// Lays the children on top of each other, the last one highest. Use `at` to place each.
+pub fn Div.stack<A>(move d: Div<A>) -> Div<A> { d.style.layout.direction = .Stack; d }
+
+/// Places this element `x`, `y` points from the top left of the `stack` it is in.
+pub fn Div.at<A>(move d: Div<A>, x: f32, y: f32) -> Div<A> { d.place = .Some((x, y)); d }
+
+/// Lifts this element above the rest of the window. Give it to a child of a `stack` that fills the window.
+pub fn Div.layer<A>(move d: Div<A>, layer: Layer) -> Div<A> { d.layer = .Some(layer); d }
+
+/// Scrolls its children, in a column, when they are taller than it. It can't take `on_click`.
+pub fn Div.scroll_y<A>(move d: Div<A>) -> Div<A> { d.style.layout.direction = .Column; d.scrolls = true; d }
+
 pub fn Div.flex_row<A>(move d: Div<A>) -> Div<A> { d.style.layout.direction = .Row; d }
 pub fn Div.flex_col<A>(move d: Div<A>) -> Div<A> { d.style.layout.direction = .Column; d }
 pub fn Div.flex_1<A>(move d: Div<A>) -> Div<A> { d.style.layout.flex_grow = 1.0; d }
@@ -124,6 +164,10 @@ pub fn Div.py<A>(move d: Div<A>, v: f32) -> Div<A> {
     d.style.layout.padding.bottom = v
     d
 }
+pub fn Div.pad<A>(move d: Div<A>, left: f32, top: f32, right: f32, bottom: f32) -> Div<A> {
+    d.style.layout.padding = quark.Edges { left, top, right, bottom }
+    d
+}
 pub fn Div.overflow_hidden<A>(move d: Div<A>) -> Div<A> { d.style.layout.clips = true; d }
 
 pub fn Div.bg<A>(move d: Div<A>, color: quark.Color) -> Div<A> { d.style.background = .Some(color); d }
@@ -136,12 +180,19 @@ pub fn Div.rounded<A>(move d: Div<A>, radius: f32) -> Div<A> { d.style.corner_ra
 pub fn Div.opacity<A>(move d: Div<A>, v: f32) -> Div<A> { d.style.opacity = v; d }
 pub fn Div.text_color<A>(move d: Div<A>, color: quark.Color) -> Div<A> { d.style.text_color = .Some(color); d }
 
-/// One line of text at its natural size.
+/// Text at its natural size. It wraps where its container is narrower.
 pub struct TextElement {
     priv content: str
     priv font_size: Option<f32> = .None
     priv weight: quark.FontWeight = .Normal
     priv color: Option<quark.Color> = .None
+    /// The width to shorten it to, or 0.
+    priv fit: f32 = 0.0
+    /// Fills its container's width, with the text in the middle.
+    priv centered: bool = false
+    priv heading: bool = false
+    priv face: Option<u8> = .None
+    priv line_height: f32 = 0.0
 }
 
 pub fn text(move content: str) -> TextElement { TextElement { content } }
@@ -150,6 +201,26 @@ pub fn TextElement.medium(move t: TextElement) -> TextElement { t.weight = .Medi
 pub fn TextElement.semibold(move t: TextElement) -> TextElement { t.weight = .Semibold; t }
 pub fn TextElement.bold(move t: TextElement) -> TextElement { t.weight = .Bold; t }
 pub fn TextElement.color(move t: TextElement, color: quark.Color) -> TextElement { t.color = .Some(color); t }
+
+/// One line, cut short with "…" where it is wider than `width`.
+pub fn TextElement.fit(move t: TextElement, width: f32) -> TextElement { t.fit = width; t }
+pub fn TextElement.centered(move t: TextElement) -> TextElement { t.centered = true; t }
+/// A heading, for assistive tech.
+pub fn TextElement.heading(move t: TextElement) -> TextElement { t.heading = true; t }
+/// From one baseline to the next, in points.
+pub fn TextElement.line_height(move t: TextElement, height: f32) -> TextElement { t.line_height = height; t }
+/// A font slot of `ui`, such as `ui.FACE_MONO` or one registered with `WindowOptions.fonts`.
+pub fn TextElement.face(move t: TextElement, face: u8) -> TextElement { t.face = .Some(face); t }
+
+/// One of Apple's SF Symbols.
+pub struct Symbol {
+    priv name: str
+    priv size: f32
+    priv color: Option<quark.Color> = .None
+}
+
+pub fn symbol(move name: str, size: f32) -> Symbol { Symbol { name, size } }
+pub fn Symbol.color(move s: Symbol, color: quark.Color) -> Symbol { s.color = .Some(color); s }
 
 /// The rows of a long list worth building now, from `ViewContext.window`.
 @derive(Copy, Eq, Show)
@@ -177,6 +248,34 @@ pub fn VirtualList.child<A, E: IntoAnyElement<A>>(move l: VirtualList<A>, move r
 pub trait InputAction {
     fn slid(id: str, value: f32) -> Self
     fn typed(id: str, move text: str) -> Self
+    /// What the pointer did over the element with `on_pointer(id)`. `.None` leaves the app alone, and lets
+    /// a wheel turn scroll what is around the element.
+    fn pointer(_id: str, _event: quark.ui.PointerEvent) -> Option<Self> { .None }
+}
+
+@derive(Copy, Eq)
+pub enum PointerKind {
+    /// `clicks` counts presses in quick succession.
+    Down { button: ui.Button, clicks: u32 }
+    /// With or without a button held.
+    Move
+    Up { button: ui.Button }
+    /// The press ended without a release, such as when the window lost focus.
+    Cancel
+    Leave
+    /// Positive `dx` and `dy` move right and down the content. `precise` is a trackpad's.
+    Wheel { dx: f32, dy: f32, precise: bool }
+}
+
+/// `x` and `y` are points from the element's top left corner, outside it during a drag.
+@derive(Copy, Eq)
+pub struct PointerEvent {
+    pub kind: PointerKind
+    pub x: f32
+    pub y: f32
+    pub width: f32
+    pub height: f32
+    pub mods: ui.Mods
 }
 
 /// A horizontal slider over 0 to 1. Moving it emits `InputAction.slid`.
@@ -211,3 +310,32 @@ pub struct Surface {
 }
 
 pub fn surface(slot: u32, width: f32, height: f32) -> Surface { Surface { slot, width, height } }
+
+priv struct PlotMark {
+    points: Vec<(f32, f32)>
+    color: quark.Color
+    /// How wide the line is, or 0 to fill down to the bottom of the plot.
+    width: f32
+}
+
+/// A box of lines and filled shapes, such as a histogram or a curve. The first one lies lowest, except that
+/// lines are always above fills. It draws up to 256 pieces of line and 64 of fill.
+pub struct Plot {
+    priv width: f32
+    priv height: f32
+    priv marks: Vec<PlotMark>
+}
+
+pub fn plot(width: f32, height: f32) -> Plot { Plot { width, height, marks: [] } }
+
+/// A line through `points`, which are measured from the plot's top left.
+pub fn Plot.line(move p: Plot, move points: Vec<(f32, f32)>, color: quark.Color, width: f32) -> Plot {
+    p.marks.push(PlotMark { points, color, width })
+    p
+}
+
+/// Fills from a line through `points`, given from left to right, down to the bottom of the plot.
+pub fn Plot.fill(move p: Plot, move points: Vec<(f32, f32)>, color: quark.Color) -> Plot {
+    p.marks.push(PlotMark { points, color, width: 0.0 })
+    p
+}
