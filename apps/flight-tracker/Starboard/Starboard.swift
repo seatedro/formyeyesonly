@@ -9,6 +9,7 @@ struct Tracker: View {
     @AppStorage("flights") private var data = Data()
     @AppStorage("selected") private var selected = ""
     @State private var library = false
+    @State private var shared = [Booking]()
     @State private var preview: Double?
     @State private var playback: Date?
     @State private var sleepPlan = false
@@ -116,8 +117,14 @@ struct Tracker: View {
                 if p == 1 && playback != nil { preview = 1; playback = nil }
             }
         }
+        .task(id:phase == .active && !sleepPlan && !tracking && !library) {
+            guard phase == .active, !sleepPlan, !tracking, !library,
+                  let pending = BookingInbox.receive(), !pending.isEmpty else { return }
+            shared = pending
+            library = true
+        }
         .sheet(isPresented:$library) {
-            FlightList(flights:flights, selected:selected) { items, id in
+            FlightList(flights:flights, selected:selected, shared:$shared) { items, id in
                 if let encoded = try? JSONEncoder().encode(items) {
                     data = encoded
                     selected = id
