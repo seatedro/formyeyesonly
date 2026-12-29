@@ -1,10 +1,11 @@
 import SwiftUI
 
 struct FlightList: View {
-    @State var flights: [Flight]
+    @Binding var flights: [Flight]
     @State var selected: String
     @Binding var shared: [Booking]
-    let save: ([Flight], String) -> Void
+    @ObservedObject var inbox: Inbox
+    let save: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var editing: Flight?
     @State private var importing = false
@@ -14,7 +15,7 @@ struct FlightList: View {
             List {
                 Section {
                     Button {
-                        save(flights,"")
+                        save("")
                         dismiss()
                     } label: {
                         HStack {
@@ -26,9 +27,22 @@ struct FlightList: View {
                     }
                 }
                 Section {
+                    NavigationLink {
+                        InboxView(inbox:inbox)
+                    } label: {
+                        HStack {
+                            Label(inbox.connected ? "Inbox" : "Connect Gmail",systemImage:"envelope.badge")
+                            Spacer()
+                            if inbox.busy { ProgressView() }
+                            else if inbox.notice != nil { Image(systemName:"exclamationmark.triangle") }
+                            else if !inbox.sync.reviews.isEmpty { Text("\(inbox.sync.reviews.count) to review") }
+                        }
+                    }
+                }
+                Section {
                     ForEach(flights) { flight in
                         Button {
-                            save(flights,flight.id.uuidString)
+                            save(flight.id.uuidString)
                             dismiss()
                         } label: {
                             HStack {
@@ -45,7 +59,7 @@ struct FlightList: View {
                             Button("Delete",role:.destructive) {
                                 flights.removeAll { $0.id == flight.id }
                                 if selected == flight.id.uuidString { selected = "" }
-                                save(flights,selected)
+                                save(selected)
                             }
                             Button("Edit") { editing = flight }.tint(.blue)
                         }
@@ -60,15 +74,18 @@ struct FlightList: View {
                 }
             }
             .navigationTitle("My flights")
+            .refreshable { await inbox.refresh() }
             .toolbar { Button("Done") { dismiss() } }
             .onAppear { importing = !shared.isEmpty }
             .onChange(of:shared.first?.id) { if !shared.isEmpty { importing = true } }
             .sheet(isPresented:$importing,onDismiss:{ shared = [] }) {
                 ImportView(flights:flights,bookings:shared) { additions in
                     guard let first = additions.first else { return }
-                    flights.insert(contentsOf:additions,at:0)
+                    flights.insert(contentsOf:additions.filter { flight in
+                        !flights.contains(where:Booking(flight:flight).duplicates)
+                    },at:0)
                     selected = first.id.uuidString
-                    save(flights,selected)
+                    save(selected)
                     importing = false
                 }
             }
@@ -76,7 +93,7 @@ struct FlightList: View {
                 Editor(draft:flight) { updated in
                     flights.removeAll { $0.id == updated.id }
                     flights.insert(updated,at:0)
-                    save(flights,updated.id.uuidString)
+                    save(updated.id.uuidString)
                     editing = nil
                     dismiss()
                 }

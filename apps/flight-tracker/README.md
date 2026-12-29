@@ -19,7 +19,17 @@ BA456 LHR to CDG 01 Jan 2028 17:30 19:45
 
 Complex layouts may omit or misread legs. Ambiguous numeric dates and invalid or repeated local times aren't resolved automatically. Files are limited to 10 MB; PDFs to 40 pages. Scans, encrypted files and attachments inside `.eml` files aren't parsed. Choose the PDF separately.
 
-**Signing:** Sign both the app and embedded `ro.seated.starboard.share` target with the same App ID prefix. Provisioning must cover both identifiers and allow `$(AppIdentifierPrefix)ro.seated.starboard.booking` in `keychain-access-groups` (a matching wildcard can cover this; see [TN3125](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles)). No App Group container required. Keep simulator ad hoc signing enabled to test the handoff.
+**Signing:** Sign both the app and embedded `ro.seated.starboard.share` target with the same App ID prefix. Provisioning must cover both identifiers and allow `$(AppIdentifierPrefix)ro.seated.starboard.booking` in `keychain-access-groups` (a matching wildcard can cover this; see [TN3125](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles)). Keep the app’s private `$(AppIdentifierPrefix)ro.seated.starboard` group first in its entitlements. The extension gets only the booking group. No App Group container required. Keep simulator ad hoc signing enabled to test the handoff.
+
+### Automatic Gmail import
+
+In **My flights → Connect Gmail**, authorize the mailbox in the system browser. This is optional. Gmail’s [read-only scope](https://developers.google.com/workspace/gmail/api/auth/scopes) can read the whole mailbox, not just flight messages. Metadata-only access cannot read schedules. Starboard searches likely travel subjects for the last 180 days, excluding sent mail, drafts, spam and trash. It checks again on foreground after five minutes, on pull-to-refresh or **Check now**, and through opportunistic iOS background refresh. There’s no push service or delivery guarantee.
+
+Matching messages and text PDFs are processed on the phone. No mail server other than Google, no password collection, no stored subjects, bodies or attachments. The private device-only Keychain holds the refresh token. The app retains schedules, review suggestions, check times and recent processed message IDs. **Disconnect and revoke access** clears the token, reviews and sync state and requests Google revocation. Saved flights remain. If offline, remove the grant under [Google connections](https://myaccount.google.com/connections).
+
+Upcoming, unambiguous confirmations with passing sender-domain authentication are added without live tracking. Schedule conflicts, tentative dates and possible cancellations need review. Nothing is automatically deleted. English search terms, message layouts, sender checks and the parser limits above can miss bookings or yield incorrect suggestions. A sync stops without advancing its checkpoint if there are over 500 unprocessed matching messages.
+
+**Build setup:** Enable Gmail API in a Google Cloud project. Configure OAuth consent for `https://www.googleapis.com/auth/gmail.readonly` and create an [iOS OAuth client](https://developers.google.com/identity/protocols/oauth2/native-app) for `ro.seated.starboard`. For an external testing app, add only the intended test account; testing refresh tokens typically expire in seven days. Wider distribution may require Google verification for this restricted scope. Set the `GMAIL_CLIENT_PREFIX` build setting to the part before `.apps.googleusercontent.com` in the **public** client ID. The app derives its reverse-ID URL scheme and uses authorization code + PKCE. No client secret, developer token or account credential belongs in the build. Without this setting, Gmail sign-in is disabled; manual import still works.
 
 **Sleep plan** uses the usual bedtime and wake-up you enter, not Health data. It chooses the shorter clock shift using both airports’ UTC offsets at arrival, including the date line. The last three eligible nights move by at most 45 minutes per night, conserving elapsed sleep through clock changes. This conservative rule, the three-hour departure buffer and the 7–12-hour adult routine range are app heuristics, not CDC prescriptions. No prediction of individual circadian phase or guarantee of avoiding jet lag. [CDC Yellow Book: Jet Lag Disorder](https://www.cdc.gov/yellow-book/hcp/travel-air-sea/jet-lag-disorder.html).
 
@@ -36,4 +46,5 @@ xcrun swiftc Starboard/{Airport,Flight,Signal,SleepPlan}.swift Tests/main.swift 
 dir=$(mktemp -d)
 cp Starboard/Airports.csv "$dir/"
 xcrun swiftc Starboard/{Airport,Flight,Booking,Receipt}.swift Tests/Bookings/main.swift -o "$dir/bookings" && "$dir/bookings"
+xcrun swiftc Starboard/{Airport,Flight,Booking,Receipt,MailSync,Gmail}.swift Tests/Inbox/main.swift -o "$dir/inbox" && "$dir/inbox"
 ```
