@@ -16,9 +16,23 @@ public struct Heard: Codable, Sendable {
     public var version = 1
     public var recogniser = Listener.name
     public var language: String
+    /// Apple leaves no gaps between words, so a pause counts as part of the word after it.
+    public var pausesInWords = true
     public var tracks: [HeardTrack] = []
 
+    enum CodingKeys: String, CodingKey { case version, recogniser, language, pausesInWords = "pauses_in_words", tracks }
+
     public init(language: String) { self.language = language }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decode(Int.self, forKey: .version)
+        recogniser = try c.decode(String.self, forKey: .recogniser)
+        language = try c.decode(String.self, forKey: .language)
+        // Files saved before this was known are Apple's too.
+        pausesInWords = try c.decodeIfPresent(Bool.self, forKey: .pausesInWords) ?? true
+        tracks = try c.decode([HeardTrack].self, forKey: .tracks)
+    }
 }
 
 public enum ListeningError: Error, Equatable {

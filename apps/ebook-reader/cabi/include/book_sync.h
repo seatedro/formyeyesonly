@@ -14,6 +14,8 @@
    What was heard, as JSON. Times are in milliseconds from the start of each file:
      {"version":1,"recogniser":"Apple SpeechTranscriber","language":"en-GB","tracks":[
        {"name":"01.mp3","duration":284000,"words":["It","is","a truth"],"starts":[9900,10100,10300],"ends":[10050,10250,10900]}]}
+   Add "pauses_in_words":true if the recogniser leaves no gaps and counts a pause as part of the word after
+   it, as Apple's does. Starts are then worked out from the ends. Leave it out for others, or it does harm.
    A track is one audio file. An M4B with chapters is one track. An entry of "words" may hold a phrase if
    that is how it was timed. Keep this JSON: it is all that took long to make, and aligning from it again
    repairs a sync when book_sync_fits says that a chapter's text has changed.

@@ -29,7 +29,7 @@ priv fn say(name: str, text: str, at: u32) -> Track {
     t
 }
 
-priv fn heard(tracks: Vec<Track>) -> Transcript { Transcript { version: 1, recogniser: "test", language: "en", tracks: tracks.clone() } }
+priv fn heard(tracks: Vec<Track>) -> Transcript { Transcript { version: 1, recogniser: "test", language: "en", pauses_in_words: false, tracks: tracks.clone() } }
 
 priv fn text_at(sections: Vec<Section>, s: Sync, track: u32, time: u32) -> str {
     let .Some(w) = s.spoken(track, time) else { return "nothing" }
@@ -232,4 +232,33 @@ test "another translation, another book and extra material are told apart" {
         assert m.verdict == verdict
         assert verdict != "good" || m.agreement == 100
     }
+}
+
+test "a pause counted into the next word is taken out again" {
+    let sections = story(STORY)
+    let plain = say("a.mp3", STORY, 1000)
+    // Two seconds of silence before every tenth word, inside its time.
+    let t = plain.clone()
+    let shift: u32 = 0
+    for i in 0..t.words.len() {
+        t.starts[i] = t.starts[i] + shift
+        if i % 10 == 9 { shift += 2000 }
+        t.ends[i] = plain.starts[i] + 300 + shift
+    }
+    let as_heard = heard([t.clone()])
+    let marked = heard([t])
+    marked.pauses_in_words = true
+    let early = align("id", sections, as_heard)
+    let right = align("id", sections, marked)
+    assert early.words.len() == right.words.len()
+    for i in 0..right.words.len() {
+        let (a, b) = (early.words[i], right.words[i])
+        assert a.start == b.start && b.from >= a.from && b.from <= b.to
+        if i % 10 == 9 && b.confidence >= 50 { assert b.from > a.from + 1000 }
+    }
+}
+
+test "a transcript that says nothing about pauses is taken as it is" {
+    let t = Transcript.from_json("{\"version\":1,\"recogniser\":\"x\",\"language\":\"en\",\"tracks\":[]}")?
+    assert !t.pauses_in_words
 }

@@ -18,6 +18,8 @@ pub struct Transcript {
     pub version: u32
     pub recogniser: str
     pub language: str
+    /// Whether a word's time takes in the pause before it, as Apple's recogniser does.
+    pub pauses_in_words: bool = false
     pub tracks: Vec<Track>
 }
 
@@ -140,8 +142,38 @@ priv fn whole_of(sections: Vec<Section>, english: bool) -> Whole {
     Whole { side: side_of(move words), section, opens, closes }
 }
 
+/// About how many letters are said for an entry. A digit stands for a word.
+priv fn spoken_letters(entry: str) -> u64 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(entry) {
+        if b >= '0' && b <= '9' { n += 5 } else if b >= 128 || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') { n += 1 }
+    }
+    n
+}
+
+/// Starts without the pause before each word. A recogniser that leaves no gaps gets the ends right, so a word
+/// that lasts longer than its letters need at this narrator's pace starts that much before its end.
+priv fn starts_after_pauses(t: Track) -> Vec<u32> {
+    let time: u64 = 0
+    let letters: u64 = 0
+    for i in 1..t.words.len() {
+        if t.starts[i] < t.starts[i - 1] || t.starts[i] - t.starts[i - 1] > 1200 { continue }
+        time += (t.starts[i] - t.starts[i - 1]).to_u64()
+        letters += spoken_letters(t.words[i - 1]) + 1
+    }
+    let pace_ms = if letters < 50 { 65 } else { std.num.clamp(time / letters, 25, 200) }
+    let out: Vec<u32> = []
+    for i in 0..t.words.len() {
+        let most = (100 + spoken_letters(t.words[i]) * pace_ms).to_u32()
+        out.push(if t.ends[i] > most { std.num.max(t.starts[i], t.ends[i] - most) } else { t.starts[i] })
+    }
+    out
+}
+
 /// The words of a file with their times. An entry of several words shares its time out by length.
-priv fn hear(t: Track, english: bool) -> (Side, Vec<u32>, Vec<u32>) {
+priv fn hear(heard: Track, english: bool, pauses_in_words: bool) -> (Side, Vec<u32>, Vec<u32>) {
+    let t = heard.clone()
+    if pauses_in_words { t.starts = starts_after_pauses(heard) }
     let text = ""
     let entries: Vec<u32> = []
     for w in t.words { if text != "" { text.push_byte(' ') }; entries.push(text.len().to_u32()); text.push(w) }
@@ -206,7 +238,7 @@ pub fn align(book: str, sections: Vec<Section>, t: Transcript) -> Sync {
     let results: Vec<(u64, u64, Vec<Timed>)> = []
     let infos: Vec<TrackInfo> = []
     for i in 0..t.tracks.len() {
-        let (heard, from, to) = hear(t.tracks[i], english)
+        let (heard, from, to) = hear(t.tracks[i], english, t.pauses_in_words)
         let sure = Vec.filled<bool>(heard.words.len(), false)
         // What a first pass leaves over may be read out of order, such as acknowledgements kept for the end.
         let left: Vec<(u64, u64)> = [(0, heard.words.len())]

@@ -73,6 +73,8 @@ build/macosx/listen --status en-US                # is the speech model there?
 tests/listening/bench.py FIXTURES OUT --listen build/macosx/listen
 ```
 
+Apple's recogniser leaves no gaps, so a pause counts as part of the word after it and long words seem to start early. `Listener` marks its result with `pauses_in_words`, and `sync` then works such starts out from the ends. Only set it for a recogniser that does this.
+
 `bench.py` says what FIXTURES holds. The recordings are not in git.
 
 Limits: numbers and titles are only spelled out in English, so "21" and "einundzwanzig" don't match by themselves. Japanese and Chinese are compared character by character and have not been tried on a real recording. Thai, Lao and Khmer don't work yet. Copy-protected audiobooks can't be used.
@@ -93,4 +95,4 @@ Limits: numbers and titles are only spelled out in English, so "21" and "einundz
 
 1. An app on a real iPhone. The library links for one, but has only run on a Mac and in the simulator.
 2. Timings on an iPhone.
-3. `apple/listen` against Apple's real frameworks. It has only been compiled on Linux, against stand-ins written from the documentation.
+3. `apple/listen` on an iPhone. It has run on a Mac, and only been compiled for iOS.
