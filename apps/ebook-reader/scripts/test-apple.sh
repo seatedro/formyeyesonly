@@ -19,7 +19,9 @@ build() {
 }
 build tests/c_test.c "$out/c_test"
 build tests/apple_test.m "$out/apple_test"
+build tests/reader_test.m "$out/reader_test"
 build apple/tool.m "$out/appletool"
 case "$2" in /*) book=$2 ;; *) book="$PWD/$2" ;; esac
 $run "$out/c_test" "$book"
 $run "$out/apple_test" "$out/sample.epub" "$book"
+$run "$out/reader_test" "$out/test-library" "$out/sample.epub" "$book"
