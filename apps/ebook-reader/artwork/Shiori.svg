@@ -1,26 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" class="light" width="1024" height="1024" viewBox="0 0 1024 1024">
+<svg xmlns="http://www.w3.org/2000/svg" class="light" width="1024" height="1024" viewBox="0 0 100 100">
   <style>
-    .dark #ground { fill: url(#ink); }
-    .dark #ribbon { fill: url(#paper); }
-    .dark #sun { fill: #e74624; }
-    .tinted #ground { fill: #171717; }
-    .tinted #ribbon { fill: #ffffff; }
-    .tinted #sun { fill: #737373; }
+    .dark #ground { fill: #595687; }
+    .dark #page { fill: #9891bd; }
+    .dark .paper-line { stroke: #706a96; }
+    .dark .ink { fill: #0e0c1b; }
+    .dark #whiskers { stroke: #0e0c1b; }
+    .tinted #ground { fill: #777777; }
+    .tinted .ink { fill: #0b0b0b; }
+    .tinted #whiskers { stroke: #0b0b0b; }
+    .tinted #ears, .tinted #nose { fill: #bcbcbc; }
+    .tinted #eyes { fill: #ffffff; }
+    .tinted #page { fill: #d7d7d7; }
+    .tinted .paper-line { stroke: #9a9a9a; }
+    .dark #toes { stroke: #9891bd; }
+    .tinted #toes { stroke: #d7d7d7; }
   </style>
-  <defs>
-    <linearGradient id="paper" x2="0" y2="1">
-      <stop stop-color="#fff9ea"/>
-      <stop offset="1" stop-color="#f0e3ca"/>
-    </linearGradient>
-    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x2="0" y2="1024">
-      <stop stop-color="#313b3c"/>
-      <stop offset="1" stop-color="#121c20"/>
-    </linearGradient>
-  </defs>
-  <rect id="ground" width="1024" height="1024" fill="url(#paper)"/>
-  <g id="ribbon" fill="url(#ink)">
-    <path id="sky" d="M286 627V228Q286 174 340 174H684Q738 174 738 228V306C636 540 403 459 286 627Z"/>
-    <path id="page" d="M286 711C385 543 626 633 738 395V832Q738 857 716 843L512 712 308 843Q286 857 286 832Z"/>
+  <rect id="ground" width="100" height="100" fill="#aaa4ff"/>
+  <g class="ink" transform="rotate(-7 50 52)" fill="#19172a">
+    <path d="M9 78 Q7 53 12 41 Q10 26 15 14 Q16 10 20 13 L39 28 Q51 25 62 28 L81 13 Q85 10 86 16 Q90 32 88 42 Q94 59 91 80Z"/>
+    <path id="ears" d="M18 37 L18 21 L29 31Z M72 31 L82 21 L82 37Z" fill="#f6939d"/>
+    <g id="eyes" fill="#fff7cb">
+      <ellipse cx="33.5" cy="49" rx="13" ry="14.2"/>
+      <ellipse cx="66.5" cy="49" rx="13" ry="14.2"/>
+    </g>
+    <ellipse cx="36" cy="52" rx="7.3" ry="10"/>
+    <ellipse cx="64" cy="52" rx="7.3" ry="10"/>
+    <path id="nose" d="M47 59 Q50 58 53 59 Q54 60 50 63 Q46 60 47 59" fill="#ff9ea5"/>
+    <path id="whiskers" d="M16 57 L-2 51 M16 61 L-3 62 M84 57 L104 51 M84 61 L103 62" stroke="#19172a" stroke-width="1.7" stroke-linecap="round"/>
   </g>
-  <circle id="sun" cx="439" cy="350" r="86" fill="#f55332"/>
+  <path id="page" d="M-4 81 L105 60 V104 H-4Z" fill="#fffae8"/>
+  <path class="paper-line" d="M0 85 L100 66" stroke="#d7cbbb" stroke-width=".9"/>
+  <g class="ink" fill="#19172a" transform="rotate(-10 50 72)">
+    <path d="M13 71 Q13 65 24 65 Q35 65 35 72 V77 C35 88 13 88 13 77Z M66 71 Q66 65 77 65 Q88 65 88 72 V77 C88 88 66 88 66 77Z"/>
+    <path id="toes" d="M21 85 V80 M27 85 V80 M74 85 V80 M80 85 V80" stroke="#fffae8" stroke-width="1.3" stroke-linecap="round"/>
+  </g>
 </svg>
