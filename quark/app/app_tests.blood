@@ -1,0 +1,178 @@
+namespace quark.app.tests
+
+priv enum Msg {
+    Typed(str)
+    Point(quark.ui.PointerEvent)
+    Press(ui.KeyIn, bool)
+    Files(Vec<str>)
+    Resized(f32, f32)
+    Edit
+    Open
+    Close
+    Rang
+    Pick(u64)
+    Jump
+}
+
+impl quark.ui.InputAction for Msg {
+    fn slid(_id: str, _value: f32) -> Msg { .Close }
+    fn typed(_id: str, move text: str) -> Msg { .Typed(move text) }
+    fn pointer(_id: str, e: quark.ui.PointerEvent) -> Option<Msg> { if e.kind is .Leave { .None } else { .Some(.Point(e)) } }
+}
+
+/// A small app that uses each kind of input.
+priv struct Probe {
+    text: str = ""
+    points: Vec<quark.ui.PointerEvent> = []
+    keys: Vec<(ui.KeyIn, bool)> = []
+    files: Vec<str> = []
+    size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    open: bool = false
+    rang: bool = false
+    picked: Option<u64> = .None
+}
+
+impl quark.app.UiApp<Msg> for Probe {
+    fn view(app: Probe, cx: quark.app.ViewContext) -> quark.ui.AnyElement<Msg> {
+        let colors = cx.theme.colors
+        let rows = quark.ui.div<Msg>().id("rows").w(120.0).h(100.0).scroll_y()
+        for i in 0..40u64 {
+            rows = rows.child(quark.ui.div<Msg>().key("$i").test_id("row.$i").h(20.0).on_click(.Pick(i)).child(quark.ui.text("Row $i")))
+        }
+        let page = quark.ui.div<Msg>().flex_col().h_full()
+            .child(quark.ui.text_input("name", "Name", app.text.clone()))
+            .child(quark.ui.div<Msg>().on_pointer("pad").w(200.0).h(100.0).bg(colors.surface))
+            .child(rows)
+            .child(quark.ui.text("A title much too long for the space it is given").fit(80.0))
+            .child(quark.ui.symbol("book", 13.0))
+        let root = quark.ui.div<Msg>().stack().h_full().w_full().bg(colors.background).child(page)
+            .child(quark.ui.div<Msg>().at(300.0, 50.0).w(60.0).h(30.0).test_id("placed").bg(colors.accent).on_click(.Open))
+        if app.open {
+            root = root.child(quark.ui.div<Msg>().layer(.Modal).w_full().h_full().test_id("backdrop").on_click(.Close).bg(quark.Color.rgba(0, 0, 0, 120)))
+        }
+        root.into_any()
+    }
+
+    fn update(mut app: Probe, move action: Msg, mut cx: quark.app.UiContext) {
+        match move action {
+            .Typed(text) => app.text = move text
+            .Point(e) => app.points.push(e)
+            .Press(key, down) => app.keys.push((key, down))
+            .Files(files) => app.files = move files
+            .Resized(w, h) => app.size = ui.Size { w, h }
+            .Edit => cx.focus("name")
+            .Open => { app.open = true; cx.after(5, 7) }
+            .Close => app.open = false
+            .Rang => app.rang = true
+            .Pick(i) => app.picked = .Some(i)
+            .Jump => cx.scroll_to("rows", 400.0)
+        }
+    }
+
+    fn event(_app: Probe, event: quark.app.AppEvent) -> Option<Msg> {
+        match event {
+            .Key { key, down, target, .. } => if target is .Control { .None } else { .Some(.Press(key, down)) }
+            .Files(files) => .Some(.Files(files.clone()))
+            .Resized { width, height, .. } => .Some(.Resized(width, height))
+            .Timer(id) => if id == 7 { .Some(.Rang) } else { .None }
+            _ => .None
+        }
+    }
+}
+
+priv fn probe() -> quark.app.UiTestHarness<Probe, Msg> {
+    quark.app.UiTestHarness.new<Probe, Msg>(Probe {}, quark.ui.Theme.default_light(), 600.0, 400.0)
+}
+
+test "the app hears its first size and each new one" {
+    let h = probe()
+    assert h.adapter.app.size == ui.Size { w: 600.0, h: 400.0 }
+    h.input(.Resize { width: 500.0, height: 300.0 })
+    assert h.adapter.app.size == ui.Size { w: 500.0, h: 300.0 }
+}
+
+test "keys go to the app, and to a text field while it has the keyboard" {
+    let h = probe()
+    h.input(.Key { key: .Char { ch: 'j' } })
+    assert h.adapter.app.keys.len() == 1
+    h.act(.Edit)
+    h.input(.Commit { text: "Emma" })
+    h.input(.Key { key: .Backspace })
+    h.input(.Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    assert h.adapter.app.text == "Emm" && h.adapter.app.keys.len() == 1
+    h.input(.Key { key: .Escape })
+    h.input(.Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } })
+    assert h.adapter.app.keys.len() == 3
+}
+
+test "the pointer is reported with and without a press, and outside the element during a drag" {
+    let h = probe()
+    let .Some(r) = h.bounds("pad") else { assert false; return }
+    h.input(.Move { x: r.x + 10.0, y: r.y + 20.0 })
+    h.input(.Down { x: r.x + 10.0, y: r.y + 20.0 })
+    h.input(.Move { x: r.x - 30.0, y: r.y + 20.0 })
+    h.input(.Up { x: r.x - 30.0, y: r.y + 20.0 })
+    h.input(.Wheel { x: r.x + 10.0, y: r.y + 10.0, dy: 12.0, precise: true })
+    let p = h.adapter.app.points.clone()
+    assert p.len() == 5
+    assert p[0].kind == .Move && p[0].x == 10.0 && p[0].y == 20.0 && p[0].width == 200.0
+    assert p[1].kind == .Down { button: .Left, clicks: 1 }
+    assert p[2].x == -30.0
+    assert p[3].kind == .Up { button: .Left }
+    assert p[4].kind is .Wheel { dy, .. } && dy == 12.0
+}
+
+test "a placed element is where it was put and can be clicked" {
+    let h = probe()
+    assert h.bounds("placed") is .Some(r) && r.x == 300.0 && r.y == 50.0 && r.w == 60.0
+    assert h.click_node("placed")
+    assert h.adapter.app.open
+}
+
+test "a modal layer takes the clicks meant for what is under it" {
+    let h = probe()
+    h.act(.Open)
+    let .Some(r) = h.bounds("row.0") else { assert false; return }
+    h.input(.Down { x: r.x + 5.0, y: r.y + 5.0 })
+    h.input(.Up { x: r.x + 5.0, y: r.y + 5.0 })
+    assert h.adapter.app.picked is .None && !h.adapter.app.open
+}
+
+test "a timer reaches the app" {
+    let h = probe()
+    h.act(.Open)
+    h.input(.Tick { now_ns: 10_000_000 })
+    assert h.adapter.app.rang
+}
+
+test "an update can scroll" {
+    let h = probe()
+    h.act(.Jump)
+    let .Some(list) = h.bounds("rows") else { assert false; return }
+    assert h.bounds("row.20") is .Some(r) && r.y == list.y
+}
+
+test "dropped files reach the app" {
+    let h = probe()
+    assert h.offer(.Files(["/tmp/a.epub"]))
+    assert h.adapter.app.files.len() == 1
+}
+
+priv layer NoSurfaces: quark.app.SurfaceSource { fn render(_slot: u32, _params: [f32]) -> u64 { 0 } }
+
+test "a picture is drawn without a window" {
+    provide { ui.WindowHost, ui.MacUnsafeHost, NoSurfaces, std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("quark")?
+        let path = std.path.join(folder.path(), "probe.png")
+        let options = quark.app.WindowOptions { title: "Probe", width: 600.0, height: 400.0, theme: quark.ui.Theme.default_light() }
+        // Without a GPU there is nothing to look at.
+        if quark.app.Offscreen.open<Probe, Msg>(Probe {}, .Some(.Open), options) is .Some(o) {
+            assert o.click_node("backdrop") && !o.adapter.app.open
+            assert o.picture(path)
+            let png = std.sys.Fs.read(path) ?? []
+            assert png.len() > 5_000 && png[1] == 'P'
+            o.close()
+        }
+        folder.close()?
+    }
+}

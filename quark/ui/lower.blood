@@ -7,6 +7,8 @@ priv struct Parent {
     row: bool
     stretch: bool
     text_color: quark.Color
+    /// The text colour while the pointer is over the control they are in.
+    hover_color: Option<quark.Color>
     theme: Theme
 }
 
@@ -50,12 +52,19 @@ priv fn name_of<A>(e: AnyElement<A>, position: u64) -> str {
         .Text(_) => "$position"
         .Spacer => "$position"
         .Surface(_) => "$position"
+        .Symbol(_) => "$position"
     }
+}
+
+/// The `ui` identity of `e`, named `name` under `parent`. A placed element sits in a box of its own.
+priv fn id_of<A>(e: AnyElement<A>, parent: ui.Id, name: str) -> ui.Id {
+    if e is .Div(d) { if d.place is .Some(_) { return parent.child("at:$name").child(name) } }
+    parent.child(name)
 }
 
 /// The `ui` identity of the first element `is_it` accepts, or none.
 priv fn find_in<A>(e: AnyElement<A>, parent: ui.Id, position: u64, is_it: AnyElement<A> -> bool) -> ui.Id {
-    let id = parent.child(name_of(e, position))
+    let id = id_of(e, parent, name_of(e, position))
     if is_it(e) { return id }
     match e {
         .Div(d) => {
@@ -90,12 +99,23 @@ priv fn text_input_in<A>(e: AnyElement<A>, parent: ui.Id, position: u64, id: ui.
     match e {
         .TextInput(t) => if parent.child(t.id) == id { return .Some(t.id.clone()) }
         .Div(d) => {
-            let here = parent.child(name_of(e, position))
+            let here = id_of(e, parent, name_of(e, position))
             for i in 0..d.children.len() { if text_input_in(d.children[i], here, i, id) is .Some(name) { return .Some(name.clone()) } }
         }
         _ => {}
     }
     .None
+}
+
+/// Whether `id` is an element that takes the pointer, which focuses it without making it a control.
+pub fn is_pointer<A>(root: AnyElement<A>, id: ui.Id) -> bool { !id.is_none() && pointer_in(root, ui.Id.root(), 0, id) }
+
+priv fn pointer_in<A>(e: AnyElement<A>, parent: ui.Id, position: u64, id: ui.Id) -> bool {
+    let .Div(d) = e else { return false }
+    let here = id_of(e, parent, name_of(e, position))
+    if d.pointer && here == id { return true }
+    for i in 0..d.children.len() { if pointer_in(d.children[i], here, i, id) { return true } }
+    false
 }
 
 /// Calls `f` with each list's identity, name and window.
@@ -104,7 +124,7 @@ pub fn each_list<A>(root: AnyElement<A>, f: (ui.Id, str, ListWindow) -> ()) { ea
 priv fn each_list_in<A>(e: AnyElement<A>, parent: ui.Id, position: u64, f: (ui.Id, str, ListWindow) -> ()) {
     match e {
         .Div(d) => {
-            let id = parent.child(name_of(e, position))
+            let id = id_of(e, parent, name_of(e, position))
             for i in 0..d.children.len() { each_list_in(d.children[i], id, i, f) }
         }
         .List(l) => f(parent.child(l.id), l.id, l.window)
@@ -114,7 +134,7 @@ priv fn each_list_in<A>(e: AnyElement<A>, parent: ui.Id, position: u64, f: (ui.I
 
 /// Declares `root` into `v`.
 pub fn lower<A: InputAction + std.Clone + std.Storable>(root: AnyElement<A>, mut v: ui.View<A>, theme: Theme) {
-    declare(root, mut v, 0, Parent { row: false, stretch: true, text_color: theme.colors.text, theme })
+    declare(root, mut v, 0, Parent { row: false, stretch: true, text_color: theme.colors.text, hover_color: .None, theme })
 }
 
 priv fn declare<A: InputAction + std.Clone + std.Storable>(e: AnyElement<A>, mut v: ui.View<A>, position: u64, p: Parent) {
@@ -122,11 +142,20 @@ priv fn declare<A: InputAction + std.Clone + std.Storable>(e: AnyElement<A>, mut
     match e {
         .Div(d) => declare_div(d, mut v, name, p)
         .Text(t) => {
+            let font = ui.Font { line_height: t.line_height, ..ui.Font.sized(t.font_size ?? p.theme.ui_font_size, t.face ?? face(t.weight)) }
             let style = v.style(ui.Style {
-                font: ui.Font.sized(t.font_size ?? p.theme.ui_font_size, face(t.weight))
-                color: .Some(color(t.color ?? p.text_color))
+                font, color: .Some(color(t.color ?? p.text_color))
+                hover_color: if p.hover_color is .Some(c) { .Some(color(c)) } else { .None }
+                inherit_hover: p.hover_color is .Some(_)
+                text_align: if t.centered { .Some(.Center) } else { .None }
             })
-            v.text(name, t.content, style)
+            let w: ui.Sizing = if t.centered { .Fill } else { .Hug }
+            if t.fit > 0.0 && v.measure_text(t.content, font) > t.fit {
+                v.text_box(name, shorten(mut v, t.content, font, t.fit), w, .Hug, style)
+            } else {
+                v.text_box(name, t.content, w, .Hug, style)
+            }
+            if t.heading { v.describe_heading() }
         }
         .Spacer => v.rect(name, ui.Box.fill())
         .List(l) => {
@@ -140,7 +169,7 @@ priv fn declare<A: InputAction + std.Clone + std.Storable>(e: AnyElement<A>, mut
             v.end(move g)
         }
         .Slider(s) => {
-            ui.kit.slider(mut v, name, s.label, s.value, ui.kit.SliderSpec { width: s.width }, .Dark, { x => InputAction.slid<A>(s.id, x) })
+            ui.kit.slider(mut v, name, s.label, s.value, ui.kit.SliderSpec { width: s.width }, if p.theme.light { .Light } else { .Dark }, { x => InputAction.slid<A>(s.id, x) })
         }
         .TextInput(t) => {
             let c = p.theme.colors
@@ -154,7 +183,48 @@ priv fn declare<A: InputAction + std.Clone + std.Storable>(e: AnyElement<A>, mut
             let image = if ui.ExternalSlot.new(s.slot) is .Some(slot) { ui.ImageId.external(slot) } else { ui.ImageId.none() }
             v.image(name, ui.Size { w: s.width, h: s.height }, image)
         }
+        .Symbol(s) => {
+            let ink = v.style(ui.Style {
+                color: .Some(color(s.color ?? p.text_color))
+                hover_color: if p.hover_color is .Some(c) { .Some(color(c)) } else { .None }
+                inherit_hover: p.hover_color is .Some(_)
+            })
+            v.icon_styled(name, s.name, ui.Size { w: s.size * 1.3, h: s.size * 1.3 }, ui.IconSpec { pt_size: s.size }, ink)
+            v.decorative()
+        }
     }
+}
+
+/// As much of `text` as fits in `width` with "…" after it.
+priv fn shorten<A>(mut v: ui.View<A>, text: str, font: ui.Font, width: f32) -> str {
+    let low: u64 = 0
+    let high = text.len()
+    while low < high {
+        let middle = text.floor_char_boundary((low + high + 1) / 2)
+        if middle <= low { break }
+        if v.measure_text("${text[..middle]}…", font) <= width { low = middle } else { high = middle - 1 }
+    }
+    "${text[..low].trim()}…"
+}
+
+priv fn pointer_event(e: ui.InputEvent) -> Option<PointerEvent> {
+    let kind: PointerKind = match e.kind {
+        .Down { button, clicks } => .Down { button, clicks }
+        .Move => .Move
+        .Up { button } => .Up { button }
+        .Cancel => .Cancel
+        .Leave => .Leave
+        .Wheel { dx, dy, precise } => .Wheel { dx, dy, precise }
+        _ => return .None
+    }
+    .Some(PointerEvent { kind, x: e.x, y: e.y, width: e.rect.w, height: e.rect.h, mods: e.mods })
+}
+
+priv fn reply_to<A: InputAction>(name: str, e: ui.InputEvent) -> ui.Reply<A> {
+    let .Some(event) = pointer_event(e) else { return .Pass }
+    if InputAction.pointer<A>(name, event) is .Some(action) { return .Send(action) }
+    // Holding the press brings the moves that follow it here.
+    if event.kind is .Down { .. } { .Take } else { .Pass }
 }
 
 priv fn declare_div<A: InputAction + std.Clone + std.Storable>(d: Div<A>, mut v: ui.View<A>, name: str, p: Parent) {
@@ -171,6 +241,8 @@ priv fn declare_div<A: InputAction + std.Clone + std.Storable>(d: Div<A>, mut v:
         opacity: s.opacity
         hover_opacity: over.opacity
         clip_children: l.clips
+        overlay: d.layer is .Some(_)
+        blocks_input: d.layer is .Some(.Modal)
     })
     let grows = l.flex_grow > 0.0
     let b = ui.Box {
@@ -181,12 +253,27 @@ priv fn declare_div<A: InputAction + std.Clone + std.Storable>(d: Div<A>, mut v:
         pad: ui.Insets { left: l.padding.left, top: l.padding.top, right: l.padding.right, bottom: l.padding.bottom }
     }
     let row = l.direction == .Row
-    let g = if row { v.open_row(name, b) } else { v.open_col(name, b) }
+    let place: Option<ui.Group> = if d.place is .Some(at) {
+        .Some(v.open_col("at:$name", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: at.0, top: at.1, right: 0.0, bottom: 0.0 } }))
+    } else { .None }
+    let g = match l.direction {
+        .Row => v.open_row(name, b)
+        .Column => if d.scrolls { v.open_scroll(name, b) } else { v.open_col(name, b) }
+        .Stack => v.open_stack(name, b)
+    }
     if d.on_click is .Some(action) {
         v.on_click(action.clone())
         if d.label is .Some(label) { v.describe_click_label(label) }
+        if d.selected is .Some(on) { v.describe(if on { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, "") }
     }
-    let inner = Parent { row, stretch: l.align_items == .Stretch, text_color: s.text_color ?? p.text_color, theme: p.theme }
+    let inner = Parent {
+        row, stretch: l.align_items == .Stretch, text_color: s.text_color ?? p.text_color, theme: p.theme
+        hover_color: if over.text_color is .Some(_) { over.text_color } else { p.hover_color }
+    }
     for i in 0..d.children.len() { declare(d.children[i], mut v, i, inner) }
     v.end(move g)
+    if d.pointer {
+        v.on_input { move e => reply_to<A>(name, e) }
+    }
+    if move place is .Some(outer) { v.end(move outer) }
 }
