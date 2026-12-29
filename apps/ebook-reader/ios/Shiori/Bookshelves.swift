@@ -27,6 +27,10 @@ final class Bookshelves {
 
     init(url: URL = .applicationSupportDirectory.appending(path: "shelves.json")) {
         self.url = url
+        reload()
+    }
+
+    func reload() {
         guard let data = try? Data(contentsOf: url) else { return }
         let version = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["version"] as? Int
         if let version, version > 1 {

@@ -100,6 +100,7 @@ final class ReaderModel {
     @ObservationIgnored private var request = Request()
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored private var mayWrite = true
+    @ObservationIgnored private var moved = false
     /// For each section, its length and where the entries of the contents start in it.
     @ObservationIgnored private var sections: [Int: (length: Int, starts: [(title: String, offset: Int)])] = [:]
 
@@ -160,6 +161,7 @@ final class ReaderModel {
     func go(to place: Place, from old: Place? = nil) {
         returnPlace = old
         self.place = place
+        moved = true
         show(fade: true)
         save()
     }
@@ -220,6 +222,7 @@ final class ReaderModel {
     func turned(to page: Page) {
         self.page = page
         place = Place(section: page.section, offset: page.range.lowerBound)
+        moved = true
         let number = request.next(), request = request
         typesetter.queue.async { [typesetter, weak self] in Self.prepare(page, typesetter, request, number, self) }
         save()
@@ -325,10 +328,13 @@ final class ReaderModel {
 
     func write() {
         guard let page else { return }
-        onSave(progress)
+        saving?.cancel()
+        onSave(!moved ? marks.position?.progress ?? progress : progress)
         guard mayWrite else { return }
-        if let anchor = page.chapter.anchor(place.offset..<place.offset) {
+        if (moved || marks.position == nil), page.section == place.section,
+           let anchor = page.chapter.anchor(place.offset..<place.offset) {
             marks.position = Position(anchor: anchor, progress: progress, updated: milliseconds(), device: "iPhone")
+            moved = false
         }
         try? JSONEncoder().encode(marks).write(to: item.marks, options: .atomic)
     }

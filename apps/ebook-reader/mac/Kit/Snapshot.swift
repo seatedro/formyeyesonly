@@ -67,6 +67,8 @@ struct Snapshot: Encodable {
     var reading = false
     var notice = ""
     var settings = ""
+    var syncEnabled = false
+    var syncLabel = "Library sync"
     var dark = false
     var busy = false
     var detail = ""

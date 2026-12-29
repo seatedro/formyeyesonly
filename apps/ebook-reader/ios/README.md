@@ -2,6 +2,8 @@
 
 An EPUB reader in SwiftUI on the shared engine. 栞 (shiori) is a bookmark. It needs iOS 18. Reading needs no network.
 
+Use the cloud button on the shelf to [sync a library with a Mac](../LIBRARY-SYNC.md). Sync is off by default.
+
 ```sh
 ios/install.sh          # build, sign and install on the iPhone, from a Mac
 ```

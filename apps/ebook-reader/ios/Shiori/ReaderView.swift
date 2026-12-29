@@ -36,7 +36,18 @@ struct ReaderView: View {
         .persistentSystemOverlays(controls || adjusting ? .automatic : .hidden)
         .onAppear(perform: open)
         .onChange(of: settings.reader) { model?.use(settings.reader) }
-        .onChange(of: phase) { if phase != .active { leave() } }
+        .onChange(of: phase) {
+            if phase != .active {
+                leave()
+                publish()
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(45))
+                if !Task.isCancelled && phase == .active { publish() }
+            }
+        }
         .onDisappear(perform: leave)
         .sheet(isPresented: $contents) { if let model { ContentsView(model: model) { controls = false } } }
         .sheet(item: Binding { model?.noting } set: { model?.noting = $0 }) { highlight in if let model { NoteEditor(model: model, highlight: highlight) } }
@@ -62,6 +73,10 @@ struct ReaderView: View {
     }
 
     private func leave() { model?.write() }
+
+    private func publish() {
+        library.sync.run(defaults: ReaderSettings().json, canApply: { false }, reload: {})
+    }
 
     private func toggle() {
         withAnimation(.smooth(duration: 0.25)) {

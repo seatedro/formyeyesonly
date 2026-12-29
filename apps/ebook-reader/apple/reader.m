@@ -495,6 +495,10 @@ static uint32_t bytes_in(NSString *text, NSRange range) { return (uint32_t)[[tex
 }
 
 - (void)savePlace {
+    if (!_savePending && _marks[@"position"]) {
+        [_library read:_id progress:[_marks[@"position"][@"progress"] doubleValue]];
+        return;
+    }
     _savePending = NO;
     Section *s = [self section:_section];
     if (!s || !_job) return;
