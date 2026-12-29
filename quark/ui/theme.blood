@@ -49,7 +49,7 @@ pub struct Theme {
     pub ui_font_size: f32 = 13.0
     /// Height of a text field.
     pub control_height: f32 = 28.0
-    /// Picks the window's title bar and the slider's colours.
+    /// Picks the window's title bar and the slider's thumb.
     pub light: bool = false
 }
 
