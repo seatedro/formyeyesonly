@@ -74,6 +74,10 @@ enum Receipt {
             text = String(decoding:output,as:UTF8.self)
         }
         guard lower.contains("content-type: text/html"), text.utf8.count <= 500_000 else { return text }
+        return html(text)
+    }
+
+    static func html(_ text: String) -> String {
         return text.replacingOccurrences(of:#"(?is)<(style|script)\b.*?</\1>"#,with:" ",options:.regularExpression)
             .replacingOccurrences(of:#"<[^>]*>"#,with:" ",options:.regularExpression)
             .replacingOccurrences(of:#"(?i)&(nbsp|#160);"#,with:" ",options:.regularExpression)

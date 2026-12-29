@@ -2,11 +2,16 @@ import SwiftUI
 
 @main
 struct Starboard: App {
-    var body: some Scene { WindowGroup { Tracker() } }
+    var body: some Scene {
+        WindowGroup { Tracker() }
+            .backgroundTask(.appRefresh(Inbox.taskID)) {
+                await Inbox.shared.refresh(automatic:true)
+            }
+    }
 }
 
 struct Tracker: View {
-    @AppStorage("flights") private var data = Data()
+    @ObservedObject private var inbox = Inbox.shared
     @AppStorage("selected") private var selected = ""
     @State private var library = false
     @State private var shared = [Booking]()
@@ -22,7 +27,7 @@ struct Tracker: View {
     @Environment(\.scenePhase) private var phase
 
     private var flights: [Flight] {
-        (try? JSONDecoder().decode([Flight].self, from:data)) ?? []
+        inbox.flights
     }
 
     var body: some View {
@@ -117,6 +122,9 @@ struct Tracker: View {
                 if p == 1 && playback != nil { preview = 1; playback = nil }
             }
         }
+        .task(id:phase) {
+            if phase == .active { await inbox.refresh(automatic:true) }
+        }
         .task(id:phase == .active && !sleepPlan && !tracking && !library) {
             guard phase == .active, !sleepPlan, !tracking, !library,
                   let pending = BookingInbox.receive(), !pending.isEmpty else { return }
@@ -124,13 +132,10 @@ struct Tracker: View {
             library = true
         }
         .sheet(isPresented:$library) {
-            FlightList(flights:flights, selected:selected, shared:$shared) { items, id in
-                if let encoded = try? JSONEncoder().encode(items) {
-                    data = encoded
-                    selected = id
-                    preview = nil
-                    playback = nil
-                }
+            FlightList(flights:$inbox.flights, selected:selected, shared:$shared, inbox:inbox) { id in
+                selected = id
+                preview = nil
+                playback = nil
             }
         }
     }
@@ -139,7 +144,7 @@ struct Tracker: View {
         var items = flights
         if flight.planStart == nil, let i = items.firstIndex(where: { $0.id == flight.id }) {
             items[i].planStart = Date()
-            if let encoded = try? JSONEncoder().encode(items) { data = encoded }
+            inbox.flights = items
         }
         sleepPlan = true
     }
