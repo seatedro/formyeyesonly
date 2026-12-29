@@ -53,6 +53,20 @@ struct SyncTests {
             do { try f(); fatalError("Expected refusal at \(line)") } catch {}
         }
 
+        let support = root.appendingPathComponent("support")
+        let previous = support.appendingPathComponent(["ro", "seated", "shiori"].joined(separator: "."))
+        try fm.createDirectory(at: support, withIntermediateDirectories: true)
+        try fm.copyItem(at: phone, to: previous)
+        try fm.createDirectory(at: previous.appendingPathComponent("iCloudState"), withIntermediateDirectories: true)
+        let current = try Store.libraryRoot(in: support)
+        try check(current.lastPathComponent == "com.seatedro.shiori")
+        try check(!fm.fileExists(atPath: current.appendingPathComponent("iCloudState").path))
+        try check(read(Store(root: current).path(id, "marks.json")) == marks)
+        try fm.removeItem(at: current.appendingPathComponent("settings.json"))
+        try check(Store.libraryRoot(in: support) == current)
+        try check(!fm.fileExists(atPath: current.appendingPathComponent("settings.json").path))
+        try check(Data(contentsOf: previous.appendingPathComponent("settings.json")) == settings)
+        print("One-time library copy, opt-out and original library preservation passed")
         try sync(a)
         _ = try prepare(b)
         try check(!fm.fileExists(atPath: right.path))
@@ -185,6 +199,13 @@ struct SyncTests {
         let off = controller(source)
         off.run(defaults: defaults, canApply: { true }, reload: {})
         try check(!off.enabled && !off.running && requests == 0)
+        try check(SyncController.exchange(code: "123456", phone: true, in: container) {} == nil)
+        try check(SyncController.exchange(code: "234567", phone: false, in: container) {} == "123456")
+        try check(SyncController.exchange(code: "123456", phone: true, in: container) {} == "234567")
+        rejected { _ = try SyncController.exchange(code: "345678", phone: false, in: container) { throw SyncError.account } }
+        try check(fm.contentsOfDirectory(atPath: container.path) == ["DeliveryTest-v1"])
+        try check(!off.enabled)
+        print("Two-way diagnostic codes without library participation passed")
         available = false
         try run(source, enable: true, failure: true)
         try check(!controller(source).enabled)

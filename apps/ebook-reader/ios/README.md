@@ -8,7 +8,7 @@ Use the cloud button on the shelf to [sync a library with a Mac](../LIBRARY-SYNC
 ios/install.sh          # build, sign and install on the iPhone, from a Mac
 ```
 
-The iPhone must be unlocked, and on USB or the same Wi-Fi as the Mac. The Mac needs Xcode, Blood 0.0.24 in `~/.blood/bin`, and a development certificate and profile of team VK43APAFJG that cover `ro.seated.shiori` and the phone. The script creates neither. It puts four public-domain books from `scripts/fetch-books.sh` into the app. They go on the shelf the first time it opens.
+The iPhone must be unlocked, and on USB or the same Wi-Fi as the Mac. The Mac needs Xcode, Blood 0.0.24 in `~/.blood/bin`, and a development certificate and profile of team VK43APAFJG that cover `com.seatedro.shiori` and the phone. The script creates neither. It puts four public-domain books from `scripts/fetch-books.sh` into the app. They go on the shelf the first time it opens.
 
 In a simulator:
 

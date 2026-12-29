@@ -4,6 +4,6 @@
 set -eu
 [ $# -ge 1 ] || { echo "Usage: lookups.sh DEVICE [FILE]" >&2; exit 2; }
 to=${2:-lookups.json}
-xcrun devicectl device copy from --device "$1" --domain-type appDataContainer --domain-identifier ro.seated.shiori \
+xcrun devicectl device copy from --device "$1" --domain-type appDataContainer --domain-identifier com.seatedro.shiori \
     --source "Library/Application Support/Diagnostics/lookups.json" --destination "$to"
 echo "$to"

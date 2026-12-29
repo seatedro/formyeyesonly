@@ -66,7 +66,7 @@ final class Desk {
             alert.informativeText = SyncController.explanation + "\n\n" + sync.status
             let toggle = CloudSwitch()
             toggle.state = sync.enabled || sync.running ? .on : .off
-            toggle.isEnabled = !sync.running
+            toggle.isEnabled = !sync.running && !sync.testing
             toggle.setAccessibilityLabel("Sync with iCloud")
             toggle.target = toggle
             toggle.action = #selector(CloudSwitch.changed)
@@ -78,8 +78,17 @@ final class Desk {
             if sync.enabled && !sync.running {
                 alert.addButton(withTitle: "Sync Now")
                 alert.addButton(withTitle: "Download All Books")
+            } else if !sync.enabled && !sync.running && !sync.testing {
+                alert.addButton(withTitle: "Test iCloud with Random Code")
             }
             switch alert.runModal() {
+            case .alertSecondButtonReturn where !sync.enabled:
+                sync.testDelivery {
+                    let result = NSAlert()
+                    result.messageText = "iCloud Delivery Test"
+                    result.informativeText = self.sync.testStatus
+                    result.runModal()
+                }
             case .alertSecondButtonReturn: synchronize()
             case .alertThirdButtonReturn: sync.queue(); synchronize()
             case .OK:
@@ -94,7 +103,7 @@ final class Desk {
         let fixture = ProcessInfo.processInfo.environment["SHIORI_TEST_ROOT"]
         isolated = fixture != nil
         let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        store = try Store(root: fixture.map { URL(fileURLWithPath: $0) } ?? support.appendingPathComponent("ro.seated.shiori"))
+        store = try Store(root: fixture.map { URL(fileURLWithPath: $0) } ?? Store.libraryRoot(in: support))
         notice = store.warning
         if isolated, let paths = ProcessInfo.processInfo.environment["SHIORI_SAMPLE"] {
             for path in paths.split(separator: ":") {
