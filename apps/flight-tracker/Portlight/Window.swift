@@ -49,7 +49,7 @@ private struct Wing: View {
     let light: Light
 
     var body: some View {
-        let top = light.tint([0xc2d3ce,0xfffefa,0xfef7e6,0xffa951,0x7097be,0xffbc9c,0xcdf3fb,0xfff1cd])
+        let top = light.tint([0xbacbc7,0xfffefa,0xfef7e6,0xc93936,0x46668f,0xffbc9c,0xcdf3fb,0xfff1cd])
         let base = light.tint([0x62787f,0xaacdee,0x59919a,0x451332,0x172f56,0x272449,0x17456a,0xe4be89])
         let shadow = light.tint([0x233544,0x204674,0x193846,0x2b1026,0x080f20,0x15172c,0x0a2d44,0x243456])
         Canvas { ctx, size in
@@ -86,7 +86,8 @@ private struct Wing: View {
             fairing(216,282,66)
             fairing(304,324,86)
             let fin = shape([(92,214),(76,173),(85,174),(115,213),(111,216)])
-            ctx.fill(fin,with:.linearGradient(Gradient(colors:[Color(hex:0xff5840),Color(hex:0x9f1028),shadow]),
+            let finTip = light.tint([0xff5840,0xff5840,0xff5840,0x410d26,0xff5840,0x331b36,0xff5840,0xff5840])
+            ctx.fill(fin,with:.linearGradient(Gradient(colors:[finTip,Color(hex:0x9f1028),shadow]),
                                              startPoint:CGPoint(x:85,y:174),endPoint:CGPoint(x:97,y:217)))
             line([(77,173),(85,174),(110,206)],top.opacity(0.66),0.8)
             line([(85,194),(101,200)],top.opacity(0.8),2)
@@ -101,11 +102,11 @@ private struct Rain: View {
             for i in 1...230 {
                 let x = size.width * Double((i*137)%239)/239
                 let y = size.height * Double((i*i*61)%251)/251
-                let r = 1 + 5*pow(Double((i*23)%67)/67,3)
+                let r = 1.4 + 7*pow(Double((i*23)%67)/67,3)
                 let drop = Path(ellipseIn: CGRect(x:x,y:y,width:r*1.78,height:r*2))
                 context.fill(drop, with:.linearGradient(Gradient(colors:[.black.opacity(0.49),.clear,.white.opacity(0.65)]),
                                                         startPoint:CGPoint(x:x,y:y),endPoint:CGPoint(x:x,y:y+2*r)))
-                context.stroke(drop,with:.color(.black.opacity(0.24)),lineWidth:0.55)
+                context.stroke(drop,with:.color(.black.opacity(0.29)),lineWidth:1.1)
                 context.fill(Path(ellipseIn:CGRect(x:x+r*0.32,y:y+r*0.32,width:r*0.45,height:r*0.35)),
                              with:.color(.white.opacity(0.76)))
             }
@@ -133,6 +134,10 @@ struct CabinWindow: View {
                     .shadow(color:.black.opacity(0.15),radius:3,y:2)
                 ZStack {
                     scenery
+                        .compositingGroup()
+                        .layerEffect(ShaderLibrary.newsprint(.float(Float(light.index)), .float(Float(light.next)),
+                                                            .float(Float(light.blend))),
+                                     maxSampleOffset: CGSize(width:2,height:2))
                     shutter(height: geo.size.height-40)
                 }
                 .clipShape(pane)
@@ -142,8 +147,6 @@ struct CabinWindow: View {
                                                             startPoint:.top,endPoint:.bottom),lineWidth:1))
                 .padding(18)
             }
-            .compositingGroup()
-            .colorEffect(ShaderLibrary.newsprint())
         }
         .task {
             for scene in [light.index] + Array(0...7) where scenes[scene] == nil {
@@ -168,7 +171,7 @@ struct CabinWindow: View {
                             .opacity(layer == 0 ? 1 : light.blend)
                     }
                 }
-                Wing(light:light).offset(y:reduceMotion ? 0 : 1.2*sin(t*1.6))
+                Wing(light:light).offset(y:-25 + (reduceMotion ? 0 : 0.8*sin(t*1.6)))
                 if light.index == 0 { Rain().opacity(1-light.blend) }
                 LinearGradient(colors:[.white.opacity(0.13),.clear,.clear,.black.opacity(0.12)],
                                startPoint:.topLeading,endPoint:.bottomTrailing)

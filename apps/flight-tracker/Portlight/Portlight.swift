@@ -85,7 +85,7 @@ struct Tracker: View {
                 .frame(width:geo.size.width,height:geo.size.height)
                 .foregroundStyle(light.ink)
             }
-            .background(light.wall.colorEffect(ShaderLibrary.newsprint()).ignoresSafeArea())
+            .background(light.wall.ignoresSafeArea())
             .preferredColorScheme(light.dark ? .dark : .light)
             .task(id: phase == .active && !library ? key : nil) {
                 guard let key, let code = flight?.callsign, phase == .active, !library else { return }

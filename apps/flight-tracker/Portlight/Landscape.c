@@ -7,7 +7,7 @@ static const Palette colors[] = {
     {0x69848b,0xe2e3cc,0xe2e8d9,0x243c48},
     {0x083989,0x83d5ff,0xfffff4,0x427ac0},
     {0x076177,0xfff8d3,0xfffbe6,0x124358},
-    {0x802041,0xffbc43,0xffd67a,0x841638},
+    {0xa62640,0xffbd5c,0xff9946,0xb12e33},
     {0x06091e,0x20406c,0x43608a,0x070f26},
     {0x482969,0xff9b81,0xffdfab,0x502b59},
     {0x095887,0xfff1c7,0xf0fff8,0x32759a},
@@ -51,36 +51,40 @@ static RGB sky(float x, float y, int s, Palette p) {
     float haze = turbulence(4*x+s, 32*y);
     RGB c = mix(rgb(p.zenith), rgb(p.horizon), 2.1f*y + (haze-.5f)*.4f);
     if (s == 4) {
-        if (grain(x*990,y*1160) > .998f) c += 135.f;
-        for (int k = 0; k < 3; k++) {
-            float a = x*6 + k*13;
-            float d = .34f + .14f*(noise(a,7)-.5f) + .035f*noise(a*4,9) - .07f*k - y;
-            float band = smooth(d*115) * expf(-fabsf(d)*17);
-            float streak = .15f + .93f*turbulence(a*8,y*2);
-            c += mix(rgb(0x39ffac),rgb(0xae50ec),d*9 + k*.23f)*band*streak;
+        c = mix(rgb(p.zenith),rgb(0x112248),y*2.4f);
+        if (grain(x*500,y*510) > .998f) c += 96.f;
+        for (int k = 0; k < 2; k++) {
+            float a = x*5 + k*13;
+            float d = .342f + .085f*x + .056f*(noise(a,7)-.5f) + .021f*noise(a*4,9) - .082f*k - y;
+            float band = smooth(d*137) * expf(-fabsf(d)*(9+11*x));
+            float streak = .24f + 1.4f*turbulence(a*4,y*2) + .18f*noise(a*42,y);
+            float fold = .24f + .86f*noise(a*1.8f,k+9);
+            c += (k == 0 ? rgb(0x32ff76) : rgb(0xa512c1))*band*streak*fold;
         }
     }
     if (s == 3 || s == 5 || s == 7) {
-        float d = hypotf(x-(s == 3 ? .29f : .68f), (y-.364f)*1.32f);
-        c += (RGB){164,106,42}*expf(-d*8);
+        float d = hypotf(x-(s == 3 ? .28f : .68f), (y-.378f)*1.32f);
+        c += (RGB){164,106,42}*expf(-d*11);
         c = mix(c, rgb(0xffffdd), smooth((.049f-d)*450));
     }
     return c;
 }
 
 static RGB ground(float x, float y, int s, Palette p, RGB skyColor) {
-    float z = y-.557f;
+    float z = y-(s == 0 ? .446f : .557f);
     if (z < 0) {
         float u = x*25;
         float height = .014f + .031f*grain(u,2);
-        if (-z > height) return mix(skyColor,rgb(p.horizon),smooth((y-.49f)*19)*.68f);
+        if (-z > height) return skyColor;
+        if (s == 0 && z > -.021f && z < -.013f && grain(x*124,9) > .56f) return rgb(0xffefbd);
         return mix(rgb(p.shade),rgb(p.light),.39f+.4f*grain(x*195,y*230));
     }
-    RGB c = rgb(p.shade)*(.78f+.35f*noise(x*20,y*310));
-    if (fabsf(z-.027f) < .003f || fabsf(z-.194f-.025f*x) < .008f) c += 89.f;
+    RGB c = rgb(p.shade)*(.61f+.45f*noise(x*20,y*310));
+    if (s == 0) c += rgb(0x657d77)*expf(-z*9);
+    if (fabsf(z-.027f) < .003f || (s != 0 && fabsf(z-.194f-.025f*x) < .008f)) c += 89.f;
     float light = fabsf(remainderf(x,.113f));
     if (light < .005f && z < .012f) c = rgb(0xffefb1);
-    if (s == 0) c += (RGB){104,105,84}*expf(-light*130-z*14);
+    if (s == 0) c += (RGB){174,164,114}*expf(-light*165-z*10);
     return c;
 }
 
@@ -95,12 +99,34 @@ static RGB landscape(float x, float y, int s, Palette p) {
             ridge += (turbulence(13*x + 11*k, 3)-.5f)*(s == 2 ? .29f : .042f);
             if (y > ridge) {
                 float snow = smooth(13*(rock+.19f-(y-ridge)*2.4f+(x<center ? .11f : -.17f)-.46f));
+                if (s >= 6) snow *= smooth((.465f + .08f*(rock-.5f) - y)*28);
                 RGB face = mix(rgb(p.shade)*(.5f+rock),rgb(p.light),snow);
                 c = mix(face,rgb(p.horizon),.42f-.075f*k);
             }
         }
     }
-    if (s == 0 || s == 7) return y > .49f ? ground(x,y,s,p,c) : c;
+    if (s == 0 || s == 7) return ground(x,y,s,p,c);
+    if (s == 3) {
+        float crest = .41f + .045f*(turbulence(x*6,3)-.5f);
+        if (y < crest) return c;
+        float ridge = .52f + .19f*(turbulence(x*5,7)-.48f);
+        float tone = turbulence(x*4,y*7);
+        RGB cloud = mix(rgb(p.shade),rgb(p.light),tone + .33f - .56f*y);
+        if (y < ridge) return mix(cloud,rgb(p.light),.6f);
+        cloud += (RGB){210,185,108}*expf(-(y-ridge)*89)*expf(-fabsf(x-.3f)*4);
+        return cloud;
+    }
+    if (s == 4) {
+        if (y < .437f) return c;
+        float cloud = turbulence(x*6, y*23+2*x);
+        RGB night = mix(rgb(0x070f28),rgb(0x314d74),smooth((cloud-.3f)*2.5f));
+        float streets = turbulence(x*13, y*22);
+        float center = hypotf((x-.33f)*.78f, (y-.78f)*1.7f);
+        float city = smooth((streets - center*1.25f - .28f)*6);
+        float river = .785f + .025f*sinf(x*13) + .042f*noise(x*9,13);
+        city *= smooth(165*fabsf(y-river));
+        return night + rgb(0xffab3a)*city*(.3f + 1.45f*noise(x*190,y*255));
+    }
     float base = s == 2 ? .83f : s == 6 ? .59f : .45f;
     if (y < base-.16f) return c;
     float field = turbulence(x*5+s,y*12);
@@ -109,10 +135,6 @@ static RGB landscape(float x, float y, int s, Palette p) {
     float light = smooth((field-.29f)*2 + .86f*(billow-.5f));
     RGB cloud = mix(rgb(p.shade),rgb(p.light),light);
     cloud += rgb(p.light)*.36f*expf(-fabsf(depth)*27);
-    if (s == 4) {
-        float city = turbulence(x*9,y*16) + .15f*noise(x*143,y*170);
-        cloud += rgb(0xffad4e)*smooth((city-.72f)*10)*(.3f+grain(x*500,y*500)*1.8f);
-    }
     return mix(c,cloud,smooth(depth*21));
 }
 
