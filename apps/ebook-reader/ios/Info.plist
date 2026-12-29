@@ -23,6 +23,8 @@
 	<false/>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>ShioriCommit</key>
+	<string>$(SHIORI_COMMIT)</string>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>

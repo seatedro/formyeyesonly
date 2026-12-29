@@ -113,6 +113,9 @@ int32_t book_reader_marks(BookReader *reader, uint8_t *out, size_t length, uint6
 int32_t book_reader_toggle_bookmark(BookReader *reader);
 /* Highlights the selection, or gives a highlight of just that text the new colour. */
 int32_t book_reader_highlight(BookReader *reader, uint32_t color, uint8_t id[BOOK_ID_LENGTH]);
+/* Like highlight, but also returns existing variable-length IDs (including iPhone UUIDs).
+   This mutates the selection: supply space for the ID on the first call. */
+int32_t book_reader_highlight_id(BookReader *reader, uint32_t color, uint8_t *out, size_t length, uint64_t *needed);
 int32_t book_reader_set_color(BookReader *reader, const uint8_t *id, size_t length, uint32_t color);
 int32_t book_reader_set_note(BookReader *reader, const uint8_t *id, size_t length, const uint8_t *note, size_t note_length);
 int32_t book_reader_remove_mark(BookReader *reader, const uint8_t *id, size_t length);

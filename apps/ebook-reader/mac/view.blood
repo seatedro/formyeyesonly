@@ -1,0 +1,167 @@
+namespace shiori
+
+pub const BAR: f32 = 54.0
+pub const FOOT: f32 = 52.0
+pub const PANEL: f32 = 302.0
+const RAIL: f32 = 224.0
+/// Clears the window's close, minimise and zoom buttons, which lie over the top left corner.
+pub const TRAFFIC: f32 = 84.0
+
+pub fn row() -> quark.ui.Div<Msg> { quark.ui.div<Msg>().flex_row().items_center() }
+pub fn col() -> quark.ui.Div<Msg> { quark.ui.div<Msg>().flex_col() }
+pub fn serif(text: str, size: f32, width: f32) -> quark.ui.TextElement {
+    quark.ui.text(text.clone()).face(ui.FACE_USER).size(size).fit(width)
+}
+pub fn quiet(text: str, width: f32, t: quark.ui.Theme) -> quark.ui.TextElement {
+    quark.ui.text(text.clone()).size(12.0).color(t.colors.text_muted).fit(width)
+}
+pub fn button(label: str, action: str, arg: str, on: bool, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
+    let ink = t.colors.text
+    row().h(30.0).px(10.0).rounded(15.0).justify_center().id("$action:$arg")
+        .semantic_role(.Button).accessibility_label(label.clone()).selected(on)
+        .bg(ink.with_opacity(if on { 0.12 } else { 0.0 })).hover { s => s.bg(ink.with_opacity(0.09)) }
+        .child(quark.ui.text(label.clone()).medium()).on_click(.Do(action.clone(), arg.clone()))
+}
+pub fn icon(name: str, label: str, action: str, arg: str, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
+    let ink = t.colors.text
+    row().w(32.0).h(32.0).rounded(16.0).justify_center().id("$action:$arg")
+        .semantic_role(.Button).accessibility_label(label.clone()).hover { s => s.bg(ink.with_opacity(0.09)) }
+        .child(quark.ui.symbol(name.clone(), 15.0)).on_click(.Do(action.clone(), arg.clone()))
+}
+
+@derive(Copy)
+pub struct Grid {
+    pub columns: u64, pub count: u64, pub w: f32, pub h: f32, pub hero: f32, pub top: bool
+}
+
+pub fn grid(app: Desk) -> Grid {
+    let top = app.first == 0 && app.shelf == "" && app.series == ""
+    let hero = if top { std.num.min((app.width - RAIL) * 0.34, std.num.min(310.0, (app.height - 286.0) / 1.5)) } else { 0.0 }
+    let w = app.width - RAIL - 64.0 - if top { hero + 44.0 } else { 0.0 }
+    let h = app.height - 140.0
+    let rows = std.num.clamp((h / 226.0).to_u64(), 1, 4)
+    let columns = std.num.clamp(((w + 24.0) / 161.0).to_u64(), 1, 12)
+    let tile = std.num.min((w + 24.0) / columns.to_f32() - 24.0, (h / rows.to_f32() - 74.0) / 1.5)
+    Grid { columns, count: columns * rows + if top { 1 } else { 0 }, w: tile, h: tile * 1.5, top, hero }
+}
+
+pub fn Desk.draw_cards(mut app: Desk, mut cx: quark.app.UiContext) {
+    if app.first >= app.data.cards.len() { app.first = 0 }
+    let g = grid(app)
+    for i in 0..std.num.min(g.count, app.data.cards.len() - app.first) {
+        let w = if g.top && i == 0 { g.hero } else { g.w }
+        cx.draw_surface(2 + i.to_u32(), [w, w * 1.5, app.scale, (app.first + i).to_f32()])
+    }
+}
+
+priv fn card(app: Desk, index: u64, w: f32, hero: bool, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
+    let b = app.data.cards[index]
+    let action = if b.series == "" { "open" } else { "series" }
+    let arg = if b.series == "" { b.id.clone() } else { b.series.clone() }
+    let size = if hero { 25.0 } else { 16.0 }
+    let label = if b.status == "" { b.subtitle.clone() } else { "${b.status}  ·  ${b.subtitle}" }
+    let cover = col().w(w).gap(if hero { 20.0 } else { 12.0 }).semantic_role(.Button)
+        .accessibility_label(b.title.clone()).id("$action:$arg").on_click(.Do(action.clone(), arg.clone()))
+        .child(quark.ui.surface(2 + (index - app.first).to_u32(), w, w * 1.5))
+        .child(serif(b.title, size, w))
+    let tile = col().w(w).child(move cover)
+        .child(row().w(w).justify_between().child(quiet(label, w - 33.0, t)).child(icon("ellipsis", "Details", "detail", b.id, t)))
+    if hero {
+        let verb = if b.progress > 0.0 { "Continue reading" } else { "Start reading" }
+        tile = tile.gap(5.0).child(row().w(w).h(3.0).bg(t.colors.border).child(row().w(w * b.progress).h(3.0).bg(t.colors.accent)))
+            .child(row().py(8.0).child(button(verb, "resume", b.id, true, t)))
+    }
+    tile
+}
+
+priv fn shelves(app: Desk, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
+    let box = col().w(RAIL).h_full().pad(18.0, 40.0, 18.0, 18.0).gap(16.0).bg(t.colors.surface)
+    if app.detail != "" {
+        box = box.child(row().child(icon("chevron.left", "Back to shelves", "detail", "", t)).child(serif("Details", 19.0, 134.0)))
+            .child(serif(app.data.detail, 21.0, 188.0)).child(quiet(app.data.byline, 188.0, t))
+            .child(button("Read book", "open", app.detail, true, t))
+        if app.data.source != "" { box = box.child(button(app.data.source, "original", app.detail, true, t)) }
+        box = box.child(quark.ui.text(app.data.outcome.clone()).size(12.0).color(t.colors.text_muted))
+            .child(button("Look Again", "again", app.detail, false, t)).child(quiet("ON SHELVES", 180.0, t))
+    } else {
+        box = box.child(row().justify_between().w(188.0).child(serif("Shiori", 28.0, 130.0))
+                .child(icon("plus", "Add EPUB books", "pick", "", t).bg(t.colors.text.with_opacity(0.07))))
+            .child(row().w(188.0).h(34.0).px(10.0).rounded(8.0).bg(t.colors.text.with_opacity(if app.shelf == "" { 0.09 } else { 0.0 }))
+                .hover { s => s.bg(t.colors.text.with_opacity(0.07)) }.selected(app.shelf == "").id("shelf:").semantic_role(.Button)
+                .accessibility_label("All Books").on_click(.Do("shelf", "")).child(quark.ui.text("All Books")))
+            .child(row().w(188.0).justify_between().child(quiet("SHELVES", 132.0, t)).child(icon("plus", "New shelf", "edit", "new", t)))
+    }
+    let list = col().scroll_y().flex_1().w(188.0).gap(4.0).id("shelves")
+    for s in app.data.shelves {
+        let on = if app.detail == "" { s.id == app.shelf } else { s.selected }
+        let action = if app.detail == "" { "shelf" } else { "toggle" }
+        let end = if app.detail == "" { s.subtitle.clone() } else if on { "✓" } else { "+" }
+        list = list.child(row().w(186.0).h(34.0).px(10.0).rounded(8.0).justify_between()
+            .bg(t.colors.text.with_opacity(if on { 0.09 } else { 0.0 })).selected(on)
+            .id("$action:${s.id}").semantic_role(.Button).accessibility_label(s.title.clone()).on_click(.Do(action.clone(), s.id.clone()))
+            .child(quark.ui.text(s.title.clone()).fit(139.0)).child(quiet(end, 26.0, t)))
+    }
+    box = box.child(move list)
+    if app.editing == "delete" {
+        box = box.child(quark.ui.text("Delete this shelf? Your books stay in the library."))
+            .child(row().child(button("Cancel", "edit", "", false, t)).child(button("Delete", "delete", app.shelf, true, t)))
+    } else if app.editing != "" {
+        box = box.child(quark.ui.text_input("name", "Shelf name", app.name.clone()))
+            .child(row().child(button("Cancel", "edit", "", false, t)).child(button("Save", "save", "", true, t)))
+    } else if app.detail != "" {
+        box = box.child(button("New shelf", "edit", "new", true, t))
+    } else if app.shelf != "" && app.series == "" {
+        box = box.child(row().child(button("Rename", "edit", "rename", false, t))
+            .child(icon("arrow.up", "Move up", "up", app.shelf, t)).child(icon("arrow.down", "Move down", "down", app.shelf, t))
+            .child(icon("trash", "Delete shelf", "edit", "delete", t)))
+    }
+    box
+}
+
+priv fn library(app: Desk, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
+    let g = grid(app)
+    let header = row().h(80.0).gap(12.0)
+    if app.series != "" { header = header.child(icon("chevron.left", "Back to shelf", "series", "", t)) }
+    header = header.child(serif(app.data.heading, 24.0, app.width - 540.0)).child(quark.ui.spacer())
+    if app.data.busy { header = header.child(quiet("Updating…", 90.0, t)) }
+    if app.first > 0 { header = header.child(icon("chevron.left", "Previous books", "less", "", t)) }
+    if app.first + g.count < app.data.cards.len() { header = header.child(icon("chevron.right", "More books", "more", "", t)) }
+    let body = col().flex_1().h_full().px(32.0).child(move header)
+    if app.data.cards.len() == 0 {
+        let empty = app.shelf == ""
+        body = body.child(col().flex_1().items_center().justify_center().gap(18.0)
+            .child(quark.ui.symbol("bookmark.fill", 45.0))
+            .child(serif(if empty { "Your shelf is empty" } else { "Nothing on this shelf yet" }, 26.0, 400.0))
+            .child(quiet(if empty { "Drop DRM-free EPUB books here, or choose them in Finder." } else { "In All Books, use a book’s ••• menu to add it here." }, 480.0, t))
+            .child(button(if empty { "Add books" } else { "See all books" }, if empty { "pick" } else { "shelf" }, "", true, t)))
+    } else {
+        let books = row().items_start().gap(44.0)
+        let offset: u64 = if g.top { 1 } else { 0 }
+        if g.top { books = books.child(card(app, 0, g.hero, true, t)) }
+        let rows = col().gap(10.0)
+        for j in 0..((g.count - offset) / g.columns) {
+            let line = row().gap(24.0).items_start()
+            for k in 0..g.columns {
+                let i = app.first + offset + j * g.columns + k
+                if i < app.data.cards.len() { line = line.child(card(app, i, g.w, false, t)) }
+            }
+            rows = rows.child(move line)
+        }
+        body = body.child(books.child(move rows))
+    }
+    row().w_full().h_full().child(shelves(app, t)).child(move body)
+}
+
+pub fn screen(app: Desk, cx: quark.app.ViewContext) -> quark.ui.AnyElement<Msg> {
+    let t = cx.theme
+    let base = if app.data.reading { reading(app, t) } else { library(app, t) }
+    let root = col().w_full().h_full().stack().bg(t.colors.background).text_color(t.colors.text).child(move base)
+    if app.notice != "" {
+        // Above the footer, so that it never hides the page controls.
+        root = root.child(row().at(0.0, app.height - FOOT - 52.0).w(app.width).justify_center()
+            .child(row().rounded(20.0).px(18.0).h(40.0).id("dismiss").semantic_role(.Button).accessibility_label(app.notice.clone())
+                .bg(t.colors.text).text_color(t.colors.background).on_click(.Do("dismiss", ""))
+                .child(quark.ui.text(app.notice.clone()).fit(app.width - 96.0))))
+    }
+    .Div(move root)
+}

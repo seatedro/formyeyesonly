@@ -1,0 +1,252 @@
+namespace shiori
+
+@derive(std.Json)
+pub struct Request {
+    pub action: str, pub id: str, pub value: str, pub panel: str, pub shelf: str, pub series: str, pub detail: str
+    pub x: f32, pub y: f32, pub width: f32, pub height: f32, pub settings: str
+}
+
+@derive(std.Json)
+pub struct Line {
+    pub id: str, pub title: str, pub subtitle: str = "", pub kind: str = "", pub selected: bool = false
+}
+
+@derive(std.Json)
+pub struct Card {
+    pub id: str, pub title: str, pub subtitle: str, pub progress: f32 = 0.0
+    pub series: str = "", pub status: str = "", pub covers: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct Snapshot {
+    pub cards: Vec<Card> = [], pub shelves: Vec<Line> = [], pub lines: Vec<Line> = []
+    pub heading: str = "", pub title: str = "", pub author: str = "", pub progress: f32 = 0.0
+    pub page: str = "", pub selection: bool = false, pub bookmarked: bool = false, pub back: bool = false
+    pub searching: bool = false, pub reading: bool = false, pub notice: str = "", pub settings: str = ""
+    pub dark: bool = false, pub busy: bool = false, pub detail: str = "", pub byline: str = ""
+    pub outcome: str = "", pub source: str = ""
+}
+
+pub enum Msg {
+    Do(str, str)
+    Typed(str, str)
+    Slide(str, f32)
+    Pointer(quark.ui.PointerEvent)
+    Size(f32, f32, f32)
+    Files(Vec<str>)
+    Received(Snapshot)
+    Error(str)
+    Timer(u32)
+}
+
+impl quark.ui.InputAction for Msg {
+    fn slid(id: str, value: f32) -> Msg { .Slide(id.clone(), value) }
+    fn typed(id: str, move text: str) -> Msg { .Typed(id.clone(), move text) }
+    fn pointer(_id: str, e: quark.ui.PointerEvent) -> Option<Msg> { .Some(.Pointer(e)) }
+}
+
+pub struct Desk {
+    pub data: Snapshot = Snapshot {}
+    pub jobs: Vec<Request> = []
+    pub settings: book.Settings
+    pub panel: str = ""
+    pub query: str = ""
+    pub shelf: str = ""
+    pub name: str = ""
+    pub editing: str = ""
+    pub series: str = ""
+    pub detail: str = ""
+    pub width: f32 = 1180.0
+    pub height: f32 = 800.0
+    pub scale: f32 = 2.0
+    pub first: u64 = 0
+    pub notice: str = ""
+    pub tick: u32 = 0
+    pub held: bool = false
+    pub click: bool = false
+    pub wheel: f32 = 0.0
+    pub waiting: bool = false
+}
+
+pub fn Desk.new() -> Desk { Desk { settings: defaults() } }
+
+pub fn page_size(app: Desk) -> (f32, f32) {
+    (app.width - if app.panel == "" { 0.0 } else { PANEL }, app.height - BAR - FOOT)
+}
+
+priv fn Desk.send(mut app: Desk, action: str, id: str, value: str, x: f32, y: f32) {
+    let (w, h) = page_size(app)
+    // Only the last of a run of these matters, and they can come faster than pages are drawn.
+    if action == "drag" || action == "settings" || action == "seek" || action == "search" || action == "refresh" {
+        let last = app.jobs.len()
+        if last > 0 && app.jobs[last - 1].action == action { app.jobs.truncate(last - 1) }
+    }
+    app.jobs.push(Request {
+        action: action.clone(), id: id.clone(), value: value.clone(), panel: app.panel.clone()
+        shelf: app.shelf.clone(), series: app.series.clone(), detail: app.detail.clone()
+        x, y, width: w, height: h, settings: app.settings.to_json()
+    })
+}
+
+pub fn Desk.issue(mut app: Desk, action: str, id: str) { app.send(action, id, "", 0.0, 0.0) }
+
+priv fn Desk.received(mut app: Desk, move data: Snapshot, mut cx: quark.app.UiContext) {
+    if data.settings != "" {
+        app.settings = try { book.Settings.from_json(data.settings)? } catch { _ => defaults() }
+    }
+    if data.notice != "" {
+        app.notice = data.notice.clone()
+        app.tick += 1
+        cx.after(6000, app.tick)
+    }
+    app.data = move data
+    if app.data.reading {
+        cx.set_title(app.data.title.clone())
+        cx.set_theme(reader_theme(app.settings))
+        let (w, h) = page_size(app)
+        cx.draw_surface(1, [w, h, app.scale, 0.0])
+    } else {
+        cx.set_title("Shiori")
+        cx.set_theme(library_theme(app.data.dark))
+        app.draw_cards(mut cx)
+    }
+}
+
+priv fn Desk.act(mut app: Desk, action: str, arg: str, mut cx: quark.app.UiContext) {
+    match action {
+        "panel" => {
+            app.panel = if app.panel == arg { "" } else { arg.clone() }
+            if app.panel == "Search" { cx.focus("search") }
+            cx.scroll_to("lines", 0.0)
+        }
+        "library" => { app.query = ""; app.panel = ""; app.detail = "" }
+        "resume" => { app.issue("open", arg); return }
+        "series" => { app.series = arg.clone(); app.first = 0; app.detail = "" }
+        "shelf" => { app.shelf = arg.clone(); app.series = ""; app.first = 0; app.detail = ""; app.editing = "" }
+        "detail" => { app.detail = arg.clone(); app.editing = "" }
+        "edit" => {
+            app.editing = arg.clone()
+            app.name = if arg == "rename" { app.data.heading.clone() } else { "" }
+            cx.focus("name")
+            return
+        }
+        "save" => {
+            app.send(app.editing, app.shelf, app.name, 0.0, 0.0)
+            app.editing = ""
+            return
+        }
+        "delete" => { app.shelf = ""; app.editing = ""; app.first = 0 }
+        "toggle" => { app.send(action, arg, app.detail, 0.0, 0.0); return }
+        "go" => { app.send(action, "", arg, 0.0, 0.0); return }
+        "highlight" => { app.send(action, "", arg, 0.0, 0.0); return }
+        "more" => { app.first += grid(app).count; app.draw_cards(mut cx); return }
+        "less" => { app.first -= std.num.min(app.first, grid(app).count); app.draw_cards(mut cx); return }
+        "dismiss" => { app.notice = ""; return }
+        "fullscreen" => { cx.toggle_fullscreen(); return }
+        "setting" => { app.adjust(arg); app.issue("settings", ""); return }
+        _ => {}
+    }
+    app.issue(action, arg)
+}
+
+priv fn Desk.point(mut app: Desk, e: quark.ui.PointerEvent, mut cx: quark.app.UiContext) {
+    match e.kind {
+        .Down { button, clicks } => {
+            if !(button is .Left) { return }
+            app.held = true
+            app.click = clicks == 1
+            app.send("press", "", if clicks >= 3 { "2" } else if clicks == 2 { "1" } else { "0" }, e.x, e.y)
+        }
+        .Move => if app.held { app.click = false; app.send("drag", "", "", e.x, e.y) }
+        .Up { .. } => {
+            if app.held && app.click { app.send("click", "", "", e.x, e.y) }
+            app.held = false
+        }
+        .Cancel => app.held = false
+        .Wheel { dx, dy, precise } => {
+            if app.settings.flow is .Scroll { app.send("wheel", "", "", 0.0, dy); return }
+            if app.waiting { return }
+            app.wheel += if std.f32.abs(dx) > std.f32.abs(dy) { dx } else { dy }
+            if !precise || std.f32.abs(app.wheel) > 40.0 {
+                app.issue(if app.wheel > 0.0 { "next" } else { "previous" }, "")
+                app.waiting = true
+                app.wheel = 0.0
+                cx.after(350, 0)
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn shortcut(app: Desk, key: ui.KeyIn, mods: ui.Mods, target: quark.app.KeyTarget) -> Option<Msg> {
+    if key is .Escape {
+        if app.editing != "" { return .Some(.Do("edit", "")) }
+        if app.panel != "" { return .Some(.Do("panel", "")) }
+        if app.data.reading { return .Some(.Do("library", "")) }
+        if app.detail != "" { return .Some(.Do("detail", "")) }
+        if app.series != "" { return .Some(.Do("series", "")) }
+    }
+    if (app.editing == "new" || app.editing == "rename") && key is .Enter { return .Some(.Do("save", "")) }
+    if mods.cmd && key is .Char { ch } {
+        if ch == 'o' { return .Some(.Do("pick", "")) }
+        if !app.data.reading { return .None }
+        return match ch {
+            'f' => .Some(.Do("panel", "Search"))
+            'l' => .Some(.Do("library", ""))
+            'b' => .Some(.Do("bookmark", ""))
+            'n' => if app.data.selection { .Some(.Do("note", "")) } else { .Some(.Do("panel", "Notes")) }
+            'c' => if app.data.selection { .Some(.Do("copy", "")) } else { .None }
+            'd' => if app.data.selection { .Some(.Do("define", "")) } else { .None }
+            't' => .Some(.Do("panel", "Contents"))
+            ',' => .Some(.Do("panel", "Appearance"))
+            '+' | '=' => .Some(.Do("setting", "larger"))
+            '-' => .Some(.Do("setting", "smaller"))
+            '[' => .Some(.Do("back", ""))
+            _ => .None
+        }
+    }
+    if !app.data.reading || target is .Field || mods.cmd { return .None }
+    // A slider reached with Tab moves with these keys itself.
+    if target is .Control { return .None }
+    match key {
+        .Left | .PageUp | .Up => .Some(.Do("previous", ""))
+        .Right | .PageDown | .Down => .Some(.Do("next", ""))
+        .Space => .Some(.Do(if mods.shift { "previous" } else { "next" }, ""))
+        _ => .None
+    }
+}
+
+impl quark.app.UiApp<Msg> for Desk {
+    fn view(app: Desk, cx: quark.app.ViewContext) -> quark.ui.AnyElement<Msg> { screen(app, cx) }
+    fn update(mut app: Desk, move msg: Msg, mut cx: quark.app.UiContext) {
+        match move msg {
+            .Do(action, arg) => app.act(action, arg, mut cx)
+            .Files(paths) => for path in paths { app.send("import", "", path, 0.0, 0.0) }
+            .Pointer(e) => app.point(e, mut cx)
+            .Typed(id, text) => {
+                if id == "search" { app.query = text.clone(); app.send("search", "", text, 0.0, 0.0) }
+                else if id == "name" { app.name = move text }
+                else if id == "family" { app.settings.font_family = move text; app.issue("settings", "") }
+                else { app.paint(id, text) }
+            }
+            .Slide(id, v) => {
+                if id == "seek" { app.send("seek", "", "", v, 0.0) }
+                else { app.slide(id, v); app.issue("settings", "") }
+            }
+            .Size(w, h, scale) => { app.width = w; app.height = h; app.scale = scale; app.issue("refresh", "") }
+            .Received(data) => app.received(move data, mut cx)
+            .Error(text) => app.notice = move text
+            .Timer(id) => { if id == 0 { app.waiting = false } else if id == app.tick { app.notice = "" } }
+        }
+    }
+    fn event(app: Desk, e: quark.app.AppEvent) -> Option<Msg> {
+        match e {
+            .Key { key, mods, down, target, .. } => if down { shortcut(app, key, mods, target) } else { .None }
+            .Resized { width, height, scale } => .Some(.Size(width, height, scale))
+            .Woke => .Some(.Do("refresh", ""))
+            .Files(paths) => .Some(.Files(paths.clone()))
+            .Timer(id) => .Some(.Timer(id))
+            .Closing => .Some(.Do("quit", ""))
+        }
+    }
+}
