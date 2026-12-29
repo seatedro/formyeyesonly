@@ -3,6 +3,10 @@ import ImageIO
 import Metal
 import UniformTypeIdentifiers
 
+final class CloudSwitch: NSSwitch {
+    @objc func changed() { NSApp.stopModal(withCode: .OK) }
+}
+
 struct Native {
     func pick() -> [URL] {
         let panel = NSOpenPanel()

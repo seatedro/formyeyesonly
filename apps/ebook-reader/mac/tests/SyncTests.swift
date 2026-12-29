@@ -155,29 +155,65 @@ struct SyncTests {
 
         #if os(macOS)
         let native = root.appendingPathComponent("native")
-        let selected = native.appendingPathComponent("selected")
-        try fm.createDirectory(at: selected, withIntermediateDirectories: true)
+        let container = native.appendingPathComponent("container")
+        try fm.createDirectory(at: container, withIntermediateDirectories: true)
         let source = try Store(root: native.appendingPathComponent("source"))
         let destination = try Store(root: native.appendingPathComponent("destination"))
         try source.add(book.bytes, info: book.info, cover: Data([3]), fallback: "")
-        func run(_ store: Store, select: Bool) throws {
-            let controller = SyncController(root: store.root)
-            try check(controller.enabled != select)
+        var account: NSString? = "A"
+        var requests = 0
+        var available = true
+        var switchDuringLookup = false
+        let legacy = source.root.appendingPathComponent("SyncLink.json")
+        try Data("old picker bookmark".utf8).write(to: legacy)
+        try SyncActions(remove: [id: 42]).save(source.root)
+        func controller(_ store: Store) -> SyncController {
+            SyncController(root: store.root, identity: { account }, containerURL: {
+                requests += 1
+                if switchDuringLookup { account = "B" }
+                return available ? container : nil
+            })
+        }
+        func run(_ store: Store, enable: Bool = false, failure: Bool = false) throws {
+            let controller = controller(store)
             var completed = false
-            controller.run(folder: select ? selected : nil, defaults: defaults, canApply: { true }, reload: {}, finished: { completed = true })
+            controller.run(enable: enable, defaults: defaults, canApply: { true }, reload: {}, finished: { completed = true })
             let end = Date.now.addingTimeInterval(15)
             while !completed && Date.now < end { RunLoop.main.run(until: Date.now.addingTimeInterval(0.05)) }
-            if !completed || controller.failed { fatalError(controller.status) }
+            if !completed || controller.failed != failure { fatalError(controller.status) }
         }
-        try run(source, select: true)
-        try run(destination, select: true)
-        try run(source, select: false)
-        try run(destination, select: false)
+        let off = controller(source)
+        off.run(defaults: defaults, canApply: { true }, reload: {})
+        try check(!off.enabled && !off.running && requests == 0)
+        available = false
+        try run(source, enable: true, failure: true)
+        try check(!controller(source).enabled)
+        available = true
+        try run(source, enable: true)
+        try run(destination, enable: true)
+        try run(source)
+        try run(destination)
         try check(Store(root: destination.root).items.map(\.id) == [id])
-        let link = SyncController(root: destination.root)
+        try check(Data(contentsOf: legacy) == Data("old picker bookmark".utf8))
+        try check(!fm.fileExists(atPath: container.appendingPathComponent("Documents").path))
+        let before = requests
+        account = nil
+        try run(destination, failure: true)
+        account = "B"
+        try run(source, failure: true)
+        try check(requests == before)
+        account = "A"
+        switchDuringLookup = true
+        try run(source, failure: true)
+        switchDuringLookup = false
+        let link = controller(destination)
         link.disconnect()
         try check(!link.enabled && Store(root: destination.root).items.count == 1)
-        print("Native folder coordination, opt-in, bookmark restoration and disconnect passed")
+        try run(destination, enable: true, failure: true)
+        account = "A"
+        try run(destination, enable: true)
+        try check(controller(destination).enabled)
+        print("Native private container, legacy opt-out, unavailable build, account isolation, restart and reconnect passed")
         #endif
     }
 }

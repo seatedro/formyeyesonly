@@ -42,6 +42,7 @@ private struct SyncFile: Equatable {
 final class SyncPass {
     private let fm = FileManager.default
     private let root: URL
+    private let state: URL
     private let stage: URL
     private let defaults: Data
     private let bookID: (URL) throws -> String
@@ -55,14 +56,15 @@ final class SyncPass {
     private var actions = SyncActions()
     private var books: URL { root.appendingPathComponent("Books") }
     private var offline: URL { root.appendingPathComponent("Removed Downloads") }
-    private var cursorFile: URL { root.appendingPathComponent("SyncCursor.json") }
+    private var cursorFile: URL { state.appendingPathComponent("SyncCursor.json") }
     private var settings: URL { root.appendingPathComponent("settings.json") }
     private var shelves: URL { root.appendingPathComponent("shelves.json") }
     private let covers = ["cover.jpg", "cover-found.jpg"]
     var changed: Bool { !writes.isEmpty || !additions.isEmpty || !removals.isEmpty }
 
-    init(root: URL, defaults: Data, bookID: @escaping (URL) throws -> String, coverID: @escaping (Data) -> String) throws {
+    init(root: URL, state: URL? = nil, defaults: Data, bookID: @escaping (URL) throws -> String, coverID: @escaping (Data) -> String) throws {
         self.root = root
+        self.state = state ?? root
         self.defaults = defaults
         self.bookID = bookID
         self.coverID = coverID
@@ -84,8 +86,8 @@ final class SyncPass {
             guard cursor.ledger.version == 1 else { throw SyncError.unsafe }
             previous = cursor
         }
-        _ = try observe(root.appendingPathComponent("SyncActions.json"))
-        actions = try SyncActions.load(root)
+        _ = try observe(state.appendingPathComponent("SyncActions.json"))
+        actions = try SyncActions.load(state)
         if actions.download { cursor.excluded.removeAll() }
         if let file = try observe(settings) {
             try cursor.ledger.recordSettings(Data(contentsOf: settings), time: file.stamp)
@@ -127,6 +129,12 @@ final class SyncPass {
 
     private func available(_ url: URL, needsBytes: Bool = true) throws -> Bool {
         #if canImport(Darwin)
+        let placeholder = url.deletingLastPathComponent().appendingPathComponent("." + url.lastPathComponent + ".icloud")
+        if fm.fileExists(atPath: placeholder.path) {
+            if !needsBytes { return true }
+            try fm.startDownloadingUbiquitousItem(at: url)
+            throw SyncError.waiting
+        }
         if let info = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .ubiquitousItemHasUnresolvedConflictsKey]) {
             if info.ubiquitousItemHasUnresolvedConflicts == true { throw SyncError.unsafe }
             if needsBytes, info.isUbiquitousItem == true, info.ubiquitousItemDownloadingStatus != .current {
@@ -138,7 +146,7 @@ final class SyncPass {
         return try SyncFile.read(url) != nil
     }
 
-    func prepare(folder: URL, device: UUID, validateSettings: (Data) throws -> Void = { _ in }) throws {
+    func prepare(folder: URL, device: UUID, checkAccount: () throws -> Void = {}, validateSettings: (Data) throws -> Void = { _ in }) throws {
         guard try SyncFile.read(folder, directory: true) != nil else { throw SyncError.access }
         let own = folder.appendingPathComponent("Shiori-\(device).json")
         guard try available(own) else { throw SyncError.access }
@@ -181,6 +189,7 @@ final class SyncPass {
             if try !available(asset, needsBytes: !present || actions.evict.contains(id)) {
                 guard present else { throw SyncError.waiting }
                 guard try bookID(epub) == id else { throw SyncError.unsafe }
+                try checkAccount()
                 try publish(epub, to: asset)
             }
             if !present {
@@ -206,6 +215,7 @@ final class SyncPass {
                 let needsCover = !present || current != ref || !fm.fileExists(atPath: cover.path)
                 if try !available(remote, needsBytes: needsCover) {
                     guard present, current == ref else { throw SyncError.waiting }
+                    try checkAccount()
                     try publish(cover, to: remote)
                 }
                 if needsCover {
@@ -226,6 +236,7 @@ final class SyncPass {
         if published != cursor.ledger {
             try checkLocal()
             guard try available(own) else { throw SyncError.access }
+            try checkAccount()
             try JSONEncoder().encode(cursor.ledger).write(to: own, options: .atomic)
         }
     }
@@ -287,6 +298,6 @@ final class SyncPass {
         if cursor != previous {
             try JSONEncoder().encode(cursor).write(to: cursorFile, options: .atomic)
         }
-        if !actions.remove.isEmpty || !actions.evict.isEmpty || actions.download { try SyncActions().save(root) }
+        if !actions.remove.isEmpty || !actions.evict.isEmpty || actions.download { try SyncActions().save(state) }
     }
 }
