@@ -211,3 +211,26 @@ test "presets keep any name and only what they set" {
         assert load_presets(f.apart).is_empty()
     }
 }
+
+test "the C functions open, change and save a folder" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("rawcore")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let folder = std.bytes.of_str(dir.path())
+        for name in ["a.NEF", "b.NEF"] { std.sys.Fs.write_atomic(std.path.join(dir.path(), name), folder)? }
+        let handle = c_library_open(folder, [], folder)
+        assert handle != 0
+        c_library_act(handle, .SelectAll, 0, 0, 0.0)
+        c_library_act(handle, .Hold, 1, 0, 0.0)
+        c_library_act(handle, .DragField, 1, 0, 1.5)
+        assert c_library_save(handle, 8) == 0
+        c_library_act(handle, .Settle, 1, 0, 0.0)
+        assert c_library_save(handle, 8) == 0
+        assert load_sidecar(sidecar_path(std.path.join(dir.path(), "b.NEF")))?.edits.exposure == 1.5
+        c_library_act(handle, .Undo, 0, 0, 0.0)
+        let p = PhotoState { edits: no_edits(), shot: unknown_shot(), shot_known: 0, rating: 0, rejected: 0, selected: 0, problem: 0, stamp: 0 }
+        assert c_library_photo(handle, 1, mut p) == 1 && p.edits == no_edits() && c_library_photo(handle, 2, mut p) == 0
+        c_library_close(handle)
+        assert c_library_photo(handle, 0, mut p) == 0
+    }
+}

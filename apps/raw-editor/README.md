@@ -10,7 +10,9 @@ engine/    Objective-C and Metal. raw_engine.h decodes, draws and exports one ph
            photo_store.h loads a folder's photos in the background and keeps the near ones ready
 mac/       Blood: the Mac app, on Quark. app.blood holds its state and what keys and the pointer do,
            stage.blood where pictures go, view.blood the interface, work.blood files and the engine
-tests/     engine tests for both platforms
+phone/     SwiftUI: the iPhone app. Library.swift passes every action to the core, through the C functions
+           in core/c_library.blood
+tests/     engine tests for both platforms, and a run through the iPhone app
 bench/     timings without a window
 ```
 
@@ -55,6 +57,19 @@ The keys are listed in the app, under the keyboard button. The main ones: press 
   thread. Decoding and exports run on the engine's own threads.
 - Presets, the last folder's path and sidecars that can't be saved beside their photos are in
   `~/Library/Application Support/dev.local.raweditor`. Thumbnails are in `~/Library/Caches/dev.local.raweditor`.
+
+## The iPhone app
+
+It opens a folder chosen in the Files picker, and opens it again on the next launch. Edits are saved beside
+the photos, as on the Mac. Exports go to the share sheet.
+
+```sh
+xcodegen generate
+./scripts/phone-ui.sh SIMULATOR-ID  # uses the app in a booted simulator; pictures in the test result
+```
+
+Full size stops at 6048 pixels on the long edge, because a decode takes 8 bytes a pixel. Exports are always
+made from the whole photo.
 
 ## Drawing into another renderer
 

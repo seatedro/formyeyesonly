@@ -1,0 +1,350 @@
+/// The open folder for apps that aren't written in Blood. A handle holds one `Library` and the presets.
+/// Texts are UTF-8; one that comes back is copied as far as it fits, and its whole length is returned.
+namespace rawcore
+
+priv struct Session { lib: Library, presets: Vec<Preset>, preset_folder: str }
+
+priv const SESSIONS: std.hot.BoxKey<Vec<Session>> = std.hot.box_key<Vec<Session>>()
+
+/// What the library is like now.
+@repr(C) @derive(Copy)
+pub struct Summary {
+    pub photos: u32
+    pub shown: u32
+    pub selected: u32
+    /// The open photo, or -1.
+    pub open: i32
+    pub filter_stars: u32
+    /// 0 for all, 1 without rejected photos, 2 for only those.
+    pub filter_flag: u32
+    pub can_undo: u32
+    pub can_redo: u32
+    pub has_copied: u32
+    pub unsaved: u32
+    /// Photos whose edits couldn't be saved anywhere.
+    pub stuck: u32
+    /// Whether some edits are in the app's own folder, because the photos' can't be written.
+    pub kept_apart: u32
+    pub presets: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct PhotoState {
+    pub edits: Edits
+    pub shot: Shot
+    /// 0 until the engine has read the photo.
+    pub shot_known: u32
+    pub rating: u32
+    pub rejected: u32
+    pub selected: u32
+    /// 0 when it can be edited; 1 when its edits file is damaged, and 2 when that is from a newer version.
+    pub problem: u32
+    /// Changes whenever the photo must be drawn again.
+    pub stamp: u64
+}
+
+/// What `rawcore_library_act` does. `n` and `x` depend on it.
+@repr(u32) @derive(Copy, Eq)
+pub enum Action {
+    /// Opens photo `n` and selects only it.
+    Open
+    /// Selects photo `n`, or takes it out.
+    Toggle
+    SelectAll
+    /// Opens the photo `n` places along.
+    Step
+    Rate
+    Reject
+    Undo
+    Redo
+    /// Copies the open photo's groups `n`.
+    Copy
+    Paste
+    Reset
+    /// Puts field `n` back.
+    ResetField
+    /// A quarter turn: clockwise when `n` is 1.
+    Turn
+    /// Crops to the shape `x`, width over height.
+    Ratio
+    FlipRatio
+    ResetCrop
+    ResetCurve
+    /// Takes curve point `n` away.
+    RemovePoint
+    ApplyPreset
+    /// Starts a drag.
+    Hold
+    /// Moves field `n` by `x` from where the drag began.
+    DragField
+    /// Turns the photo `x` degrees from where the drag began.
+    DragAngle
+    /// Keeps the drag as one step to undo.
+    Settle
+    LetGo
+    FilterStars
+    FilterFlag
+    Retry
+    /// Opens no photo and selects none.
+    SelectNone
+}
+
+priv fn with_session<T>(handle: u64, move other: T, f: |mut Session| -> T) -> T {
+    match std.hot.try_box_lease<Vec<Session>>(handle, SESSIONS) {
+        .Claimed((lease, data)) => {
+            let answer = f(mut data[0])
+            std.hot.box_restore(move lease, move data)
+            answer
+        }
+        .Busy | .Invalid => other
+    }
+}
+
+priv fn text_of(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+priv fn give(text: str, mut out: [u8]) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    for i in 0..std.num.min(bytes.len(), out.len()) { out[i] = bytes[i] }
+    bytes.len()
+}
+
+/// Opens a folder. `apart` is the app's own folder for sidecars that can't be saved beside their photos.
+/// Returns 0 when the folder can't be read.
+@export("rawcore_library_open")
+pub fn c_library_open(folder: [u8], apart: [u8], presets: [u8]) -> u64 {
+    provide { std.sys.SystemFs } {
+        let lib = open_folder(text_of(folder), text_of(apart)) catch { std.sys.IoError { .. } => return 0 }
+        let preset_folder = text_of(presets)
+        let slot: Vec<Session> = [Session { lib, presets: load_presets(preset_folder), preset_folder }]
+        std.hot.try_box_new_shared_with_key(move slot, SESSIONS).ok() ?? 0
+    }
+}
+
+@export("rawcore_library_close")
+pub fn c_library_close(handle: u64) {
+    if std.hot.try_box_lease<Vec<Session>>(handle, SESSIONS) is .Claimed((lease, _)) { std.hot.box_retire(move lease) }
+}
+
+@export("rawcore_library_summary")
+pub fn c_library_summary(handle: u64, mut out: Summary) {
+    with_session(handle, ()) { mut s =>
+        let l = s.lib
+        out = Summary {
+            photos: l.photos.len().to_u32(), shown: l.shown.len().to_u32(), selected: l.selected_count().to_u32()
+            open: if l.open is .Some(i) { i.to_i32() } else { -1 }
+            filter_stars: l.filter.stars, filter_flag: match l.filter.flag { .All => 0, .Unrejected => 1, .Rejected => 2 }
+            can_undo: if l.can_undo() { 1 } else { 0 }, can_redo: if l.can_redo() { 1 } else { 0 }
+            has_copied: if l.copied is .Some(_) { 1 } else { 0 }, unsaved: if l.has_unsaved() { 1 } else { 0 }
+            stuck: l.stuck_count().to_u32(), kept_apart: if l.has_kept_apart() { 1 } else { 0 }, presets: s.presets.len().to_u32()
+        }
+    }
+}
+
+/// The photos the filter lets through, in order.
+@export("rawcore_library_shown")
+pub fn c_library_shown(handle: u64, mut out: [u32]) -> u64 {
+    with_session(handle, 0) { mut s =>
+        for i in 0..std.num.min(s.lib.shown.len(), out.len()) { out[i] = s.lib.shown[i] }
+        s.lib.shown.len()
+    }
+}
+
+@export("rawcore_library_name")
+pub fn c_library_name(handle: u64, photo: u32, mut out: [u8]) -> u64 {
+    with_session(handle, 0) { mut s => if photo.to_u64() < s.lib.photos.len() { give(s.lib.photos[photo.to_u64()].name, mut out) } else { 0 } }
+}
+
+@export("rawcore_library_photo")
+pub fn c_library_photo(handle: u64, photo: u32, mut out: PhotoState) -> u32 {
+    with_session(handle, 0) { mut s =>
+        if photo.to_u64() >= s.lib.photos.len() { return 0 }
+        let p = s.lib.photos[photo.to_u64()]
+        out = PhotoState {
+            edits: p.state.edits, shot: p.shot ?? unknown_shot(), shot_known: if p.shot is .Some(_) { 1 } else { 0 }
+            rating: p.state.rating, rejected: p.state.rejected, selected: if p.selected { 1 } else { 0 }
+            problem: if p.problem is .Some(e) { if e is .Newer { 2 } else { 1 } } else { 0 }, stamp: p.stamp
+        }
+        1
+    }
+}
+
+@export("rawcore_library_set_shot")
+pub fn c_library_set_shot(handle: u64, photo: u32, shot: Shot) {
+    with_session(handle, ()) { mut s => if photo.to_u64() < s.lib.photos.len() { s.lib.set_shot(photo, shot) } }
+}
+
+/// The photo `by` places along from the open one, or -1.
+@export("rawcore_library_neighbour")
+pub fn c_library_neighbour(handle: u64, by: i32) -> i32 {
+    with_session(handle, -1) { mut s => if s.lib.neighbour(by.to_i64()) is .Some(i) { i.to_i32() } else { -1 } }
+}
+
+/// `many` is 1 to change every selected photo, and 0 for the open one.
+@export("rawcore_library_act")
+pub fn c_library_act(handle: u64, action: Action, many: u32, n: i32, x: f32) {
+    with_session(handle, ()) { mut s =>
+        let reach: Reach = if many != 0 { .Selected } else { .Open }
+        let count = s.lib.photos.len().to_i32()
+        let index = std.num.max(n, 0).to_u32()
+        let fields: [Field; 8] = [.Exposure, .Contrast, .Highlights, .Shadows, .Temperature, .Tint, .Saturation, .Angle]
+        let field = fields[std.num.min(index, 7).to_u64()]
+        match action {
+            .Open => if n >= 0 && n < count { s.lib.settle(); s.lib.select_only(index) }
+            .Toggle => if n >= 0 && n < count { s.lib.select_toggle(index) }
+            .SelectAll => s.lib.select_all()
+            .SelectNone => s.lib.select_none()
+            .Step => { s.lib.settle(); s.lib.step(n.to_i64(), false) }
+            .Rate => s.lib.rate(reach, index)
+            .Reject => s.lib.toggle_rejected(reach)
+            .Undo => s.lib.undo()
+            .Redo => s.lib.redo()
+            .Copy => s.lib.copy_edits(index)
+            .Paste => s.lib.paste(reach)
+            .Reset => s.lib.reset(reach)
+            .ResetField => s.lib.reset_field(reach, field)
+            .Turn => s.lib.turn(reach, n == 1)
+            .Ratio => s.lib.change_open { e, shot => with_ratio(e, x, shot) }
+            .FlipRatio => s.lib.change_open { e, shot => flip_ratio(e, shot) }
+            .ResetCrop => s.lib.change_open { e, _ => copy_groups(no_edits(), e, GROUP_CROP) }
+            .ResetCurve => s.lib.change_open { e, _ => Edits { curve_count: 0, ..e } }
+            .RemovePoint => s.lib.change_open { e, _ => curve_remove(e, index) }
+            .ApplyPreset => if index.to_u64() < s.presets.len() { s.lib.apply(reach, s.presets[index.to_u64()].edits, s.presets[index.to_u64()].groups) }
+            .Hold => s.lib.hold(reach)
+            .DragField => s.lib.drag_field(field, x)
+            .DragAngle => s.lib.drag_edits { from, shot => straighten(from, from.angle + x, shot) }
+            .Settle => s.lib.settle()
+            .LetGo => s.lib.let_go()
+            .FilterStars => s.lib.set_filter(Filter { stars: index, ..s.lib.filter })
+            .FilterFlag => s.lib.set_filter(Filter { flag: match index { 0 => .All, 1 => .Unrejected, _ => .Rejected }, ..s.lib.filter })
+            .Retry => s.lib.retry()
+        }
+    }
+}
+
+/// Replaces the open photo's edits as one step.
+@export("rawcore_library_set_edits")
+pub fn c_library_set_edits(handle: u64, edits: Edits) { with_session(handle, ()) { mut s => s.lib.set_edits(edits) } }
+
+/// Moves the photo under the crop by fractions of the frame, and crops `factor` times closer, both from
+/// where the drag began.
+@export("rawcore_library_drag_crop")
+pub fn c_library_drag_crop(handle: u64, dx: f32, dy: f32, factor: f32) {
+    with_session(handle, ()) { mut s => s.lib.drag_edits { from, shot => move_crop(scale_crop(from, factor, shot), dx, dy, shot) } }
+}
+
+/// Takes hold of the curve at a place from 0 to 1, and returns the point there, or -1. The point may be new.
+@export("rawcore_library_press_curve")
+pub fn c_library_press_curve(handle: u64, x: f32, y: f32, reach: f32) -> i32 {
+    with_session(handle, -1) { mut s =>
+        let .Some(i) = s.lib.open else { return -1 }
+        let .Some(press) = curve_press(s.lib.photos[i.to_u64()].state.edits, x, y, reach) else { return -1 }
+        s.lib.hold(.Open)
+        if !s.lib.is_holding() { return -1 }
+        s.lib.drag_edits { _, _ => press.0 }
+        press.1.to_i32()
+    }
+}
+
+/// Moves the point that was pressed.
+@export("rawcore_library_move_curve")
+pub fn c_library_move_curve(handle: u64, point: u32, x: f32, y: f32) {
+    with_session(handle, ()) { mut s =>
+        let .Some(i) = s.lib.open else { return }
+        let now = s.lib.photos[i.to_u64()].state.edits
+        s.lib.drag_edits { _, _ => curve_move(now, point, x, y) }
+    }
+}
+
+/// Saves up to `most` changed photos. Returns 1 while more are waiting.
+@export("rawcore_library_save")
+pub fn c_library_save(handle: u64, most: u32) -> u32 {
+    provide { std.sys.SystemFs } {
+        with_session(handle, 0) { mut s =>
+            s.lib.save_some(most.to_u64())
+            if s.lib.has_unsaved() && !s.lib.is_holding() { 1 } else { 0 }
+        }
+    }
+}
+
+/// Reads a photo's sidecar again, in case another device changed it.
+@export("rawcore_library_reread")
+pub fn c_library_reread(handle: u64, photo: u32) {
+    provide { std.sys.SystemFs } { with_session(handle, ()) { mut s => if photo.to_u64() < s.lib.photos.len() { s.lib.reread(photo) } } }
+}
+
+/// A path in `folder` for the photo's JPEG that nothing has yet.
+@export("rawcore_library_export_path")
+pub fn c_library_export_path(handle: u64, photo: u32, folder: [u8], mut out: [u8]) -> u64 {
+    provide { std.sys.SystemFs } {
+        with_session(handle, 0) { mut s =>
+            if photo.to_u64() >= s.lib.photos.len() { return 0 }
+            give(s.lib.export_paths([photo], text_of(folder))[0], mut out)
+        }
+    }
+}
+
+@export("rawcore_preset_name")
+pub fn c_preset_name(handle: u64, preset: u32, mut out: [u8]) -> u64 {
+    with_session(handle, 0) { mut s => if preset.to_u64() < s.presets.len() { give(s.presets[preset.to_u64()].name, mut out) } else { 0 } }
+}
+
+/// Saves the open photo's groups under a name. Returns 0 when that fails.
+@export("rawcore_preset_save")
+pub fn c_preset_save(handle: u64, name: [u8], groups: u32) -> u32 {
+    provide { std.sys.SystemFs } {
+        with_session(handle, 0) { mut s =>
+            let .Some(i) = s.lib.open else { return 0 }
+            let preset = Preset { name: text_of(name), groups, edits: s.lib.photos[i.to_u64()].state.edits }
+            let saved: u32 = try { save_preset(s.preset_folder, preset)?; 1 } catch { _ => 0 }
+            s.presets = load_presets(s.preset_folder)
+            saved
+        }
+    }
+}
+
+@export("rawcore_preset_delete")
+pub fn c_preset_delete(handle: u64, preset: u32) -> u32 {
+    provide { std.sys.SystemFs } {
+        with_session(handle, 0) { mut s =>
+            if preset.to_u64() >= s.presets.len() { return 0 }
+            let gone: u32 = try { delete_preset(s.preset_folder, s.presets[preset.to_u64()].name)?; 1 } catch { _ => 0 }
+            s.presets = load_presets(s.preset_folder)
+            gone
+        }
+    }
+}
+
+// Numbers a view needs.
+
+@export("rawcore_field_value")
+pub fn c_field_value(edits: Edits, field: Field, shot: Shot) -> f32 { field_value(edits, field, shot) }
+
+@export("rawcore_field_range")
+pub fn c_field_range(field: Field, mut least: f32, mut most: f32) {
+    let r = field_range(field)
+    least = r.least
+    most = r.most
+}
+
+/// The finished picture's size in the photo's pixels.
+@export("rawcore_picture_size")
+pub fn c_picture_size(edits: Edits, shot: Shot, mut width: f32, mut height: f32) {
+    let size = cropped_size(edits, shot)
+    width = size.0
+    height = size.1
+}
+
+/// `edits` with only its crop, for showing the photo as it was.
+@export("rawcore_only_crop")
+pub fn c_only_crop(edits: Edits, mut out: Edits) { out = copy_groups(edits, no_edits(), GROUP_CROP) }
+
+/// Whether anything was changed.
+@export("rawcore_is_edited")
+pub fn c_is_edited(edits: Edits) -> u32 { if edits == no_edits() { 0 } else { 1 } }
+
+/// 65 heights of the curve, from 0 to 1.
+@export("rawcore_curve")
+pub fn c_curve(edits: Edits, mut out: [f32]) {
+    let table = curve_table(edits)
+    for i in 0..std.num.min(out.len(), 65) { out[i] = table[i] }
+}

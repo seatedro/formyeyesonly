@@ -35,6 +35,30 @@ targetTemplates:
     settings:
       GCC_PREPROCESSOR_DEFINITIONS: ['SAMPLES=\"$(SRCROOT)/samples\"']
 targets:
+  Phone:
+    templates: [WithEngine]
+    type: application
+    platform: iOS
+    sources: [phone]
+    settings:
+      PRODUCT_NAME: RawEditor
+      PRODUCT_BUNDLE_IDENTIFIER: dev.local.raweditor.phone
+      SWIFT_OBJC_BRIDGING_HEADER: phone/Bridge.h
+      TARGETED_DEVICE_FAMILY: "1"
+      INFOPLIST_KEY_CFBundleDisplayName: RAW Editor
+      INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: To save the photos you export.
+      INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+      MARKETING_VERSION: "0.1"
+      CURRENT_PROJECT_VERSION: "1"
+  PhoneUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [tests/PhoneUITests.swift]
+    dependencies: [{ target: Phone }]
+    settings:
+      TEST_TARGET_NAME: Phone
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
   MacTests:
     templates: [Tests]
     platform: macOS
@@ -44,6 +68,10 @@ targets:
     templates: [Tests]
     platform: iOS
 schemes:
+  Phone:
+    build: { targets: { Phone: all, PhoneUITests: [test] } }
+    run: { config: Debug }
+    test: { targets: [PhoneUITests] }
   MacTests:
     build: { targets: { MacTests: [test] } }
     test: { targets: [MacTests] }
