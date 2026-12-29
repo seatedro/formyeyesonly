@@ -1,0 +1,195 @@
+/// The part of the window the engine paints: where the grid's tiles and the open photo lie, and the numbers
+/// that tell the engine to draw them. Measured in points from the stage's top left.
+namespace raweditor
+
+pub const STAGE_SLOT: u32 = 1
+pub const BAR: f32 = 44.0
+pub const FOOT: f32 = 36.0
+pub const PANEL: f32 = 280.0
+const GAP: f32 = 10.0
+/// Under each tile, for its name and stars.
+pub const CAPTION: f32 = 26.0
+/// The grey around the pictures, as sRGB.
+pub const GROUND: u8 = 22
+
+@derive(Copy)
+pub struct Frame { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+pub fn stage_size(app: Editor) -> (f32, f32) {
+    let w = if app.page is .Photo { app.width - PANEL } else { app.width }
+    (std.num.max(w, 0.0), std.num.max(app.height - BAR - FOOT, 0.0))
+}
+
+@derive(Copy)
+pub struct Tiles {
+    pub columns: u64
+    pub tile_w: f32
+    pub tile_h: f32
+    pub row: f32
+    pub count: u64
+    pub height: f32
+}
+
+pub fn grid_of(app: Editor) -> Tiles {
+    let (w, h) = stage_size(app)
+    let columns = std.num.max(((w - GAP) / (app.tile + GAP)).to_u64(), 1)
+    let tile_w = std.f32.floor((w - GAP) / columns.to_f32() - GAP)
+    let tile_h = std.f32.floor(tile_w * 0.68)
+    Tiles { columns, tile_w, tile_h, row: tile_h + CAPTION + GAP, count: app.lib.shown.len(), height: h }
+}
+
+/// Tile `at` in the grid, before scrolling.
+pub fn Tiles.place(t: Tiles, at: u64) -> (f32, f32) {
+    (GAP + (at % t.columns).to_f32() * (t.tile_w + GAP), GAP + (at / t.columns).to_f32() * t.row)
+}
+
+pub fn Tiles.length(t: Tiles) -> f32 { ((t.count + t.columns - 1) / t.columns).to_f32() * t.row + GAP }
+
+pub fn Tiles.limit_scroll(t: Tiles, scroll: f32) -> f32 { std.num.clamp(scroll, 0.0, std.num.max(t.length() - t.height, 0.0)) }
+
+pub fn Tiles.hit(t: Tiles, scroll: f32, x: f32, y: f32) -> Option<u64> {
+    if x < GAP || y + scroll < GAP { return .None }
+    let column = ((x - GAP) / (t.tile_w + GAP)).to_u64()
+    let row = ((y + scroll - GAP) / t.row).to_u64()
+    if column >= t.columns || x - GAP - column.to_f32() * (t.tile_w + GAP) > t.tile_w { return .None }
+    let at = row * t.columns + column
+    if at < t.count { .Some(at) } else { .None }
+}
+
+/// The tiles at least partly on screen.
+pub fn Tiles.visible(t: Tiles, scroll: f32) -> (u64, u64) {
+    let first = (std.num.max(scroll - GAP, 0.0) / t.row).to_u64() * t.columns
+    let end = ((scroll + t.height) / t.row).to_u64() * t.columns + t.columns
+    (std.num.min(first, t.count), std.num.min(end, t.count))
+}
+
+/// Scrolls just enough to show the open photo, or puts it in the middle.
+pub fn Editor.scroll_to_open(mut app: Editor, middle: bool) {
+    let t = grid_of(app)
+    if app.lib.open is .Some(i) {
+        for at in 0..app.lib.shown.len() {
+            if app.lib.shown[at] != i { continue }
+            let y = t.place(at).1
+            if y - GAP < app.scroll || y + t.row > app.scroll + t.height {
+                app.scroll = if middle { y + t.row * 0.5 - t.height * 0.5 } else if y - GAP < app.scroll { y - GAP } else { y + t.row - t.height }
+            }
+            break
+        }
+    }
+    app.scroll = t.limit_scroll(app.scroll)
+}
+
+/// The edits to draw the open photo with.
+pub fn shown_edits(app: Editor, i: u32) -> rawcore.Edits {
+    let e = app.lib.photos[i.to_u64()].state.edits
+    if app.before { rawcore.copy_groups(e, rawcore.no_edits(), rawcore.GROUP_CROP) } else { e }
+}
+
+/// The scale at which the open photo fits the stage, in points for each of its pixels.
+priv fn fit(app: Editor, cw: f32, ch: f32) -> f32 {
+    let (w, h) = stage_size(app)
+    let margin = if app.cropping is .Some(_) { std.f32.min(w, h) * 0.13 } else { 24.0 }
+    std.f32.max(std.f32.min((w - margin * 2.0) / cw, (h - margin * 2.0) / ch), 0.00001)
+}
+
+pub fn photo_frame(app: Editor) -> Frame {
+    let (w, h) = stage_size(app)
+    let .Some(i) = app.lib.open else { return Frame { x: 0.0, y: 0.0, w, h } }
+    let (cw, ch) = rawcore.cropped_size(app.lib.photos[i.to_u64()].state.edits, app.lib.shot_of(i))
+    if app.zoom is .Some(z) {
+        if app.lib.photos[i.to_u64()].shot is .Some(_) {
+            let (fw, fh) = (cw / app.scale, ch / app.scale)
+            return Frame { x: w * 0.5 - z.0 * fw, y: h * 0.5 - z.1 * fh, w: fw, h: fh }
+        }
+    }
+    let k = fit(app, cw, ch)
+    let (fw, fh) = (cw * k, ch * k)
+    Frame { x: (w - fw) * 0.5, y: (h - fh) * 0.5, w: fw, h: fh }
+}
+
+/// The middle of the full size view, kept where the photo still fills the stage.
+pub fn limit_zoom(app: Editor, x: f32, y: f32) -> (f32, f32) {
+    let .Some(i) = app.lib.open else { return (0.5, 0.5) }
+    let (w, h) = stage_size(app)
+    let (cw, ch) = rawcore.cropped_size(app.lib.photos[i.to_u64()].state.edits, app.lib.shot_of(i))
+    let edge_x = std.f32.min(w * 0.5 / (cw / app.scale), 0.5)
+    let edge_y = std.f32.min(h * 0.5 / (ch / app.scale), 0.5)
+    (std.num.clamp(x, edge_x, 1.0 - edge_x), std.num.clamp(y, edge_y, 1.0 - edge_y))
+}
+
+/// The middle that leaves what is under the pointer where it is.
+pub fn Editor.zoom_place(app: Editor, x: f32, y: f32) -> (f32, f32) {
+    let .Some(i) = app.lib.open else { return (0.5, 0.5) }
+    let f = photo_frame(app)
+    let (w, h) = stage_size(app)
+    let (cw, ch) = rawcore.cropped_size(app.lib.photos[i.to_u64()].state.edits, app.lib.shot_of(i))
+    let u = std.num.clamp((x - f.x) / f.w, 0.0, 1.0)
+    let v = std.num.clamp((y - f.y) / f.h, 0.0, 1.0)
+    limit_zoom(app, u + (w * 0.5 - x) / (cw / app.scale), v + (h * 0.5 - y) / (ch / app.scale))
+}
+
+pub fn push_develop(mut out: Vec<f32>, edits: rawcore.Edits, shot: rawcore.Shot) {
+    let d = rawcore.solve(edits, shot, rawcore.OUTPUT_SRGB)
+    for v in d.balance { out.push(v) }
+    for v in d.output { out.push(v) }
+    out.push(d.contrast)
+    out.push(d.highlights)
+    out.push(d.shadows)
+    out.push(d.saturation)
+    for v in d.place { out.push(v) }
+    for v in d.curve { out.push(v) }
+    out.push(d.curved.to_f32())
+}
+
+/// What `editor_render` in bridge.m reads. Empty when there is nothing to draw on.
+pub fn stage_params(app: Editor) -> Vec<f32> {
+    let (w, h) = stage_size(app)
+    if !app.started || app.no_gpu || w < 1.0 || h < 1.0 { return [] }
+    let k = app.scale
+    let out: Vec<f32> = [std.f32.round(w * k), std.f32.round(h * k), GROUND.to_f32() / 255.0, app.arrivals.to_f32()]
+    if app.page is .Photo {
+        if app.lib.open is .Some(i) {
+            let f = photo_frame(app)
+            let cropping = app.cropping is .Some(_)
+            for v in [1.0f32, 1.0, i.to_f32(), std.f32.round(f.x * k), std.f32.round(f.y * k), std.f32.round(f.w * k), std.f32.round(f.h * k), if cropping { 0.28 } else { 0.0 }, if cropping { k } else { 0.0 }] { out.push(v) }
+            push_develop(mut out, shown_edits(app, i), app.lib.shot_of(i))
+            return out
+        }
+    }
+    let t = grid_of(app)
+    let (first, end) = t.visible(app.scroll)
+    out.push(0.0)
+    out.push((end - first).to_f32())
+    for at in first..end {
+        let i = app.lib.shown[at]
+        let (x, y) = t.place(at)
+        for v in [i.to_f32(), std.f32.round(x * k), std.f32.round((y - app.scroll) * k), std.f32.round(t.tile_w * k), std.f32.round(t.tile_h * k)] { out.push(v) }
+        push_develop(mut out, app.lib.photos[i.to_u64()].state.edits, app.lib.shot_of(i))
+    }
+    out
+}
+
+/// The thumbnails, previews and full-size photo worth having now, most wanted first.
+pub fn wanted_of(app: Editor) -> (Vec<u32>, Vec<u32>, u32) {
+    let thumbs: Vec<u32> = []
+    let previews: Vec<u32> = []
+    let detail: u32 = 4294967295
+    if app.page is .Photo {
+        if app.lib.open is .Some(i) {
+            previews.push(i)
+            thumbs.push(i)
+            for by in [1i64, -1, 2] { if app.lib.neighbour(by) is .Some(n) { if !previews.contains(n) { previews.push(n); thumbs.push(n) } } }
+            if app.zoom is .Some(_) { detail = i }
+        }
+    } else {
+        let t = grid_of(app)
+        let (first, end) = t.visible(app.scroll)
+        for at in first..end { thumbs.push(app.lib.shown[at]) }
+        // One more screen each way, for scrolling.
+        let page = end - first
+        for at in end..std.num.min(end + page, t.count) { thumbs.push(app.lib.shown[at]) }
+        for at in (if first > page { first - page } else { 0 })..first { thumbs.push(app.lib.shown[at]) }
+        if app.lib.open is .Some(i) { previews.push(i) }
+    }
+    (thumbs, previews, detail)
+}

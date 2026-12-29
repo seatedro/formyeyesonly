@@ -1,0 +1,641 @@
+/// The Mac app's state, and what each key, click and drag does to it. What needs files or the engine is
+/// left in `jobs` for work.blood.
+namespace raweditor
+
+@derive(Copy, Eq, Show) pub enum Page { Grid, Photo }
+@derive(Copy, Eq, Show) pub enum Sheet { None, Export, Copy, Presets, Name, Keys }
+
+/// Everything a key or a button can ask for.
+@derive(Copy)
+pub enum Command {
+    OpenFolder
+    ShowGrid
+    ShowPhoto
+    /// Moves this many photos along; true grows the selection.
+    Step(i64, bool)
+    /// Moves this many rows of the grid.
+    StepRow(i64, bool)
+    SelectAll
+    Rate(u32)
+    Reject
+    Undo
+    Redo
+    Copy
+    Paste
+    PastePrevious
+    Reset
+    Turn(bool)
+    /// Starts a key drag of one value, or of two with the second going up and down.
+    Drag(rawcore.Field, Option<rawcore.Field>)
+    KeepDrag
+    CancelDrag
+    /// Shows the photo without its look while it is held.
+    Before(bool)
+    /// Shows the photo at full size while it is held.
+    Zoom(bool)
+    ToggleZoom
+    Crop
+    CropDone
+    CropCancel
+    Ratio(f32)
+    FlipRatio
+    ResetCrop
+    ResetCurve
+    FilterStars(u32)
+    FilterFlag(rawcore.Flag)
+    ClearFilter
+    Tiles(f32)
+    Open(Sheet)
+    ToggleGroup(u32)
+    ApplyPreset(u64)
+    SavePreset
+    DeletePreset(u64)
+    ExportSize(u32)
+    ExportQuality(f32)
+    Export
+    StopExports
+    Reveal
+    Quit
+}
+
+pub enum Msg {
+    Do(Command)
+    Point(str, quark.ui.PointerEvent)
+    Typed(str)
+    Resized(f32, f32, f32)
+    Files(Vec<str>)
+    Woke
+    Rang(u32)
+    Closing
+    /// Work changed the app, so the view must be built again.
+    Worked
+}
+
+impl quark.ui.InputAction for Msg {
+    fn slid(_id: str, _value: f32) -> Msg { .Worked }
+    fn typed(_id: str, move text: str) -> Msg { .Typed(move text) }
+    fn pointer(id: str, e: quark.ui.PointerEvent) -> Option<Msg> { if e.kind is .Leave { .None } else { .Some(.Point(id.clone(), e)) } }
+}
+
+pub enum Job {
+    ChooseFolder
+    Open(str)
+    SavePreset(str)
+    DeletePreset(str)
+    Export
+    StopExports
+    Reveal
+}
+
+/// What a held mouse button is moving.
+@derive(Copy)
+pub enum Hold {
+    None
+    /// A slider, with where the thumb was from the pointer.
+    Slider(rawcore.Field, f32)
+    /// A curve point, and the edits the drag started from.
+    Curve(u32, rawcore.Edits)
+    /// The zoomed photo, from this pointer place and middle.
+    Pan(f32, f32, f32, f32)
+    /// The photo under the crop, from this pointer place.
+    CropMove(f32, f32)
+    /// The angle of the pointer around the crop's middle.
+    CropTurn(f32)
+}
+
+/// Pressing a key and moving the mouse.
+@derive(Copy)
+pub struct KeyDrag {
+    pub across: rawcore.Field
+    pub up: Option<rawcore.Field>
+    pub last: Option<(f32, f32)>
+    pub x: f32
+    pub y: f32
+}
+
+@derive(Copy)
+pub struct Exports { pub total: u32 = 0, pub done: u32 = 0, pub failed: u32 = 0 }
+
+pub struct Editor {
+    pub lib: rawcore.Library
+    pub page: Page = .Grid
+    pub sheet: Sheet = .None
+    pub width: f32 = 0.0
+    pub height: f32 = 0.0
+    pub scale: f32 = 2.0
+    pub scroll: f32 = 0.0
+    /// About how wide a tile of the grid is.
+    pub tile: f32 = 230.0
+    /// The part of the picture in the middle of the stage at full size, or none when it is fitted.
+    pub zoom: Option<(f32, f32)> = .None
+    pub before: bool = false
+    /// The edits from before cropping began.
+    pub cropping: Option<rawcore.Edits> = .None
+    pub hold: Hold = .None
+    pub drag: Option<KeyDrag> = .None
+    pub pointer: (f32, f32)
+    /// Counts wheel turns and notices, so that only the last one's timer counts.
+    pub turns: u32 = 0
+    pub notices: u32 = 0
+    pub notice: str = ""
+    pub name: str = ""
+    pub groups: u32 = 31
+    pub presets: Vec<rawcore.Preset> = []
+    pub export_longest: u32 = 0
+    pub export_quality: f32 = 0.9
+    pub exports: Exports = Exports {}
+    pub exported_to: str = ""
+    /// Luma, red, green and blue, 65 heights each.
+    pub histogram: Vec<f32> = []
+    /// The engine's `re_ready` for each photo.
+    pub ready: Vec<u8> = []
+    pub jobs: Vec<Job> = []
+    /// Waits until the photos it changes have been read.
+    pub pending: Option<Command> = .None
+    pub woke: bool = false
+    pub started: bool = false
+    pub no_gpu: bool = false
+    /// Goes up when the engine has something new to draw.
+    pub arrivals: u32 = 0
+    pub support: str = ""
+    priv drawn: Vec<f32> = []
+    pub wanted: (Vec<u32>, Vec<u32>, u32)
+    pub reread: Option<u32> = .None
+    pub closing: bool = false
+}
+
+/// `folder` is opened first; without one, the last folder is.
+pub fn Editor.new(folder: str) -> Editor {
+    let app = Editor { lib: rawcore.no_library(), pointer: (0.0, 0.0), wanted: ([], [], 4294967295) }
+    app.jobs.push(.Open(folder.clone()))
+    app
+}
+
+const NOTICE_TIMER: u32 = 0x10000000
+const WHEEL_TIMER: u32 = 0x20000000
+
+impl quark.app.UiApp<Msg> for Editor {
+    fn view(app: Editor, cx: quark.app.ViewContext) -> quark.ui.AnyElement<Msg> { page_of(app, cx) }
+
+    fn update(mut app: Editor, move action: Msg, mut cx: quark.app.UiContext) {
+        match move action {
+            .Do(command) => app.obey(move command, mut cx)
+            .Point(id, e) => app.point(id, e, mut cx)
+            .Typed(text) => app.name = move text
+            .Resized(w, h, scale) => { app.width = w; app.height = h; app.scale = scale; app.scroll_to_open(false) }
+            .Files(files) => if files.len() > 0 { app.jobs.push(.Open(files[0].clone())) }
+            .Woke => app.woke = true
+            .Rang(id) => {
+                if id == NOTICE_TIMER + app.notices { app.notice = "" }
+                if id == WHEEL_TIMER + app.turns && app.hold is .None && app.drag is .None { app.lib.settle() }
+            }
+            .Closing => { app.lib.settle(); app.closing = true }
+            .Worked => {
+                if app.notice != "" { app.notices += 1; cx.after(4000, NOTICE_TIMER + app.notices) }
+            }
+        }
+        cx.set_title(app.title())
+        let params = stage_params(app)
+        if params.len() > 0 && params != app.drawn {
+            cx.draw_surface(STAGE_SLOT, params.clone())
+            app.drawn = move params
+        }
+    }
+
+    fn event(app: Editor, event: quark.app.AppEvent) -> Option<Msg> {
+        match event {
+            .Key { key, mods, down, repeats, target } => {
+                let .Some(command) = command_for(app, key, mods, down, repeats, target is .Field) else { return .None }
+                .Some(.Do(command.clone()))
+            }
+            .Resized { width, height, scale } => .Some(.Resized(width, height, scale))
+            .Woke => .Some(.Woke)
+            .Files(files) => .Some(.Files(files.clone()))
+            .Timer(id) => .Some(.Rang(id))
+            .Closing => .Some(.Closing)
+        }
+    }
+}
+
+priv fn Editor.title(app: Editor) -> str {
+    if app.lib.folder == "" { return "RAW Editor" }
+    if app.page is .Photo { if app.lib.open is .Some(i) { return app.lib.photos[i.to_u64()].name.clone() } }
+    std.path.file_name(app.lib.folder) ?? app.lib.folder.clone()
+}
+
+/// The photos a change reaches: the open one on its own page, and all that are selected in the grid.
+pub fn Editor.reach(app: Editor) -> rawcore.Reach { if app.page is .Photo { .Open } else { .Selected } }
+
+/// What a key means now.
+pub fn command_for(app: Editor, key: ui.KeyIn, mods: ui.Mods, down: bool, repeats: bool, field: bool) -> Option<Command> {
+    if !down {
+        if key is .Escape && app.before { return .Some(.Before(false)) }
+        if key is .Char { ch } { if (ch == 'z' || ch == 'Z') && app.zoom is .Some(_) && app.page is .Photo { return .Some(.Zoom(false)) } }
+        return .None
+    }
+    let plain = !mods.cmd && !mods.ctrl && !mods.opt
+    if !(app.sheet is .None) {
+        if repeats { return .None }
+        if key is .Escape { return .Some(.Open(.None)) }
+        if key is .Enter {
+            return match app.sheet { .Export => .Some(.Export), .Copy => .Some(.Copy), .Name => .Some(.SavePreset), _ => .Some(.Open(.None)) }
+        }
+        return .None
+    }
+    if field { return .None }
+    let holding = app.drag is .Some(_) || !(app.hold is .None)
+    if holding {
+        if key is .Escape { return .Some(.CancelDrag) }
+        if key is .Enter { return .Some(.KeepDrag) }
+    }
+    if app.cropping is .Some(_) {
+        if key is .Escape { return .Some(.CropCancel) }
+        if key is .Enter { return .Some(.CropDone) }
+    }
+    let photo = app.page is .Photo
+    let open = app.lib.open is .Some(_)
+    match key {
+        .Tab => if plain && !repeats { .Some(if photo { .ShowGrid } else { .ShowPhoto }) } else { .None }
+        .Enter => if plain && !photo && !repeats { .Some(.ShowPhoto) } else { .None }
+        .Escape => if photo { .Some(.Before(true)) } else { .None }
+        .Left => if holding { .None } else { .Some(.Step(-1, mods.shift && !photo)) }
+        .Right => if holding { .None } else { .Some(.Step(1, mods.shift && !photo)) }
+        .Up => if photo || holding { .None } else { .Some(.StepRow(-1, mods.shift)) }
+        .Down => if photo || holding { .None } else { .Some(.StepRow(1, mods.shift)) }
+        .Home => if holding { .None } else { .Some(.Step(-1000000, mods.shift && !photo)) }
+        .End => if holding { .None } else { .Some(.Step(1000000, mods.shift && !photo)) }
+        .Backspace => if mods.cmd && open { .Some(.Reset) } else { .None }
+        .Char { ch } => {
+            let c = if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch }
+            if mods.cmd {
+                if holding { return .None }
+                return match c {
+                    'o' => .Some(.OpenFolder)
+                    'z' => .Some(if mods.shift { .Redo } else { .Undo })
+                    'y' => .Some(.Redo)
+                    'c' => .Some(if mods.shift { .Open(.Copy) } else { .Copy })
+                    'v' => .Some(if mods.shift { .PastePrevious } else { .Paste })
+                    'a' => if photo { .None } else { .Some(.SelectAll) }
+                    'e' => if open { .Some(.Open(.Export)) } else { .None }
+                    'p' => if open { .Some(.Open(.Presets)) } else { .None }
+                    _ => .None
+                }
+            }
+            if !plain || repeats || !open { return if c == '?' && plain { .Some(.Open(.Keys)) } else { .None } }
+            match c {
+                'e' => .Some(.Drag(.Exposure, .None))
+                'c' => .Some(.Drag(.Contrast, .None))
+                't' => .Some(.Drag(.Temperature, .Some(.Tint)))
+                'h' => .Some(.Drag(.Highlights, .None))
+                's' => .Some(.Drag(.Shadows, .None))
+                'v' => .Some(.Drag(.Saturation, .None))
+                'x' => .Some(.Reject)
+                'r' => .Some(if app.cropping is .Some(_) { .CropDone } else { .Crop })
+                'g' => .Some(.ShowGrid)
+                'd' => .Some(.ShowPhoto)
+                'z' => if photo && app.cropping is .None { .Some(.Zoom(true)) } else { .None }
+                '[' => .Some(.Turn(false))
+                ']' => .Some(.Turn(true))
+                '?' => .Some(.Open(.Keys))
+                _ => if ch >= '0' && ch <= '5' { .Some(.Rate(ch - '0')) } else { .None }
+            }
+        }
+        _ => .None
+    }
+}
+
+/// Whether the command works from what the camera recorded, which must be read first.
+priv fn needs_shots(app: Editor, c: Command) -> bool {
+    match c {
+        .Drag(field, _) => field is .Temperature
+        .Paste | .PastePrevious | .ApplyPreset(_) => true
+        .Crop | .Ratio(_) | .FlipRatio => true
+        _ => false
+    } && { let missing = false; for i in app.lib.targets(app.reach()) { if app.lib.photos[i.to_u64()].shot is .None { missing = true } }; missing }
+}
+
+pub fn Editor.say(mut app: Editor, move notice: str, mut cx: quark.app.UiContext) {
+    app.notice = move notice
+    app.notices += 1
+    cx.after(4000, NOTICE_TIMER + app.notices)
+}
+
+pub fn Editor.stop_dragging(mut app: Editor, keep: bool) {
+    if keep { app.lib.settle() } else { app.lib.let_go() }
+    app.hold = .None
+    app.drag = .None
+}
+
+/// Leaves cropping and full size, which belong to one photo.
+priv fn Editor.leave_photo(mut app: Editor) {
+    app.stop_dragging(true)
+    app.cropping = .None
+    app.before = false
+}
+
+pub fn Editor.obey(mut app: Editor, move command: Command, mut cx: quark.app.UiContext) {
+    if needs_shots(app, command) { app.pending = .Some(move command); return }
+    let reach = app.reach()
+    match move command {
+        .OpenFolder => app.jobs.push(.ChooseFolder)
+        .ShowGrid => { app.leave_photo(); app.zoom = .None; app.page = .Grid; app.scroll_to_open(true) }
+        .ShowPhoto => if app.lib.open is .Some(_) { app.stop_dragging(true); app.page = .Photo }
+        .Step(by, extend) => {
+            app.leave_photo()
+            if app.page is .Photo { if app.lib.neighbour(by) is .Some(i) { if app.lib.photos[i.to_u64()].selected && app.lib.selected_count() > 1 { app.lib.open = .Some(i) } else { app.lib.select_only(i) } } }
+            else { app.lib.step(by, extend); app.scroll_to_open(false) }
+        }
+        .StepRow(by, extend) => {
+            let across = grid_of(app).columns.to_i64()
+            app.lib.step(by * across, extend)
+            app.scroll_to_open(false)
+        }
+        .SelectAll => app.lib.select_all()
+        .Rate(stars) => app.lib.rate(reach, stars)
+        .Reject => app.lib.toggle_rejected(reach)
+        .Undo => { app.stop_dragging(true); app.lib.undo(); app.follow_undo() }
+        .Redo => { app.stop_dragging(true); app.lib.redo(); app.follow_undo() }
+        .Copy => {
+            app.lib.copy_edits(app.groups)
+            app.sheet = .None
+            app.say("Edits copied", mut cx)
+        }
+        .Paste => {
+            if app.lib.copied is .None { app.say("Nothing copied yet", mut cx) } else {
+                app.lib.paste(reach)
+                app.say("Pasted on ${count_of(app.lib.targets(reach).len(), "photo")}", mut cx)
+            }
+        }
+        .PastePrevious => app.lib.paste_previous()
+        .Reset => { app.stop_dragging(true); app.lib.reset(reach) }
+        .Turn(clockwise) => app.lib.turn(reach, clockwise)
+        .Drag(across, up) => {
+            let again = if app.drag is .Some(d) { d.across == across } else { false }
+            app.stop_dragging(true)
+            if again { return }
+            app.lib.hold(reach)
+            if app.lib.is_holding() { app.drag = .Some(KeyDrag { across, up, last: .None, x: 0.0, y: 0.0 }) }
+        }
+        .KeepDrag => app.stop_dragging(true)
+        .CancelDrag => app.stop_dragging(false)
+        .Before(on) => app.before = on
+        .Zoom(on) => app.zoom = if on { .Some(app.zoom_place(app.pointer.0, app.pointer.1)) } else { .None }
+        .ToggleZoom => app.zoom = if app.zoom is .None { .Some(app.zoom_place(app.pointer.0, app.pointer.1)) } else { .None }
+        .Crop => if app.lib.open is .Some(i) {
+            if app.lib.photos[i.to_u64()].problem is .None {
+                app.stop_dragging(true)
+                app.page = .Photo
+                app.zoom = .None
+                app.cropping = .Some(app.lib.photos[i.to_u64()].state.edits)
+            }
+        }
+        .CropDone => { app.stop_dragging(true); app.cropping = .None }
+        .CropCancel => {
+            app.stop_dragging(false)
+            if app.cropping is .Some(e) { app.lib.set_edits(e) }
+            app.cropping = .None
+        }
+        .Ratio(r) => app.edit_open { e, shot => rawcore.with_ratio(e, r, shot) }
+        .FlipRatio => app.edit_open { e, shot => rawcore.flip_ratio(e, shot) }
+        .ResetCrop => app.edit_open { e, _ => rawcore.copy_groups(rawcore.no_edits(), e, rawcore.GROUP_CROP) }
+        .ResetCurve => app.edit_open { e, _ => rawcore.Edits { curve_count: 0, ..e } }
+        .FilterStars(n) => {
+            app.leave_photo()
+            let f = app.lib.filter
+            app.lib.set_filter(rawcore.Filter { stars: if f.stars == n { 0 } else { n }, ..f })
+            app.scroll_to_open(true)
+        }
+        .FilterFlag(flag) => { app.leave_photo(); app.lib.set_filter(rawcore.Filter { flag, ..app.lib.filter }); app.scroll_to_open(true) }
+        .ClearFilter => { app.lib.set_filter(rawcore.Filter {}); app.scroll_to_open(true) }
+        .Tiles(size) => { app.tile = std.num.clamp(size, 140.0, 420.0); app.scroll_to_open(true) }
+        .Open(sheet) => {
+            app.stop_dragging(true)
+            app.before = false
+            app.sheet = sheet
+            if sheet is .Name { app.name = ""; cx.focus("name") } else { cx.focus("") }
+        }
+        .ToggleGroup(g) => app.groups = app.groups ^ g
+        .ApplyPreset(i) => {
+            if i < app.presets.len() {
+                app.lib.apply(reach, app.presets[i].edits, app.presets[i].groups)
+                let name = app.presets[i].name.clone()
+                app.say("$name on ${count_of(app.lib.targets(reach).len(), "photo")}", mut cx)
+            }
+        }
+        .SavePreset => {
+            let name = app.name.trim()
+            if name != "" && app.groups != 0 { app.jobs.push(.SavePreset(move name)); app.sheet = .None; cx.focus("") }
+        }
+        .DeletePreset(i) => if i < app.presets.len() { app.jobs.push(.DeletePreset(app.presets[i].name.clone())) }
+        .ExportSize(longest) => app.export_longest = longest
+        .ExportQuality(q) => app.export_quality = q
+        .Export => { app.sheet = .None; app.jobs.push(.Export) }
+        .StopExports => app.jobs.push(.StopExports)
+        .Reveal => app.jobs.push(.Reveal)
+        .Quit => cx.quit()
+    }
+}
+
+/// Undo opens the photo it changed, which can be out of sight.
+priv fn Editor.follow_undo(mut app: Editor) {
+    app.cropping = .None
+    app.scroll_to_open(false)
+}
+
+priv fn Editor.edit_open(mut app: Editor, f: (rawcore.Edits, rawcore.Shot) -> rawcore.Edits) {
+    app.stop_dragging(true)
+    app.lib.hold(.Open)
+    app.lib.drag_edits(f)
+    app.lib.settle()
+}
+
+pub fn count_of(n: u64, thing: str) -> str { if n == 1 { "1 $thing" } else { "$n ${thing}s" } }
+
+// The pointer.
+
+pub fn Editor.point(mut app: Editor, id: str, e: quark.ui.PointerEvent, mut cx: quark.app.UiContext) {
+    if id == "drag" { app.point_drag(e); return }
+    if id == "stage" { app.pointer = (e.x, e.y) }
+    match e.kind {
+        .Up { .. } => { if !(app.hold is .None) { app.stop_dragging(true) }; return }
+        .Cancel => { if !(app.hold is .None) { app.stop_dragging(true) }; return }
+        _ => {}
+    }
+    if id == "stage" { if app.page is .Grid { app.point_grid(e) } else { app.point_photo(e, mut cx) } }
+    else if id == "curve" { app.point_curve(e) }
+    else { for f in SLIDERS { if id == slider_id(f) { app.point_slider(f, e) } } }
+}
+
+priv fn Editor.point_drag(mut app: Editor, e: quark.ui.PointerEvent) {
+    let .Some(d) = app.drag else { return }
+    match e.kind {
+        .Down { button, .. } => app.stop_dragging(button is .Left)
+        .Move => {
+            let next = d
+            if d.last is .Some(at) {
+                let pace: f32 = if e.mods.shift { 0.2 } else { 1.0 }
+                next.x += (e.x - at.0) * pace
+                next.y += (at.1 - e.y) * pace
+            }
+            next.last = .Some((e.x, e.y))
+            app.drag = .Some(next)
+            let along = if d.up is .Some(_) { next.x } else { next.x + next.y }
+            app.lib.drag_field(d.across, along * rawcore.field_range(d.across).per_point)
+            if d.up is .Some(up) { app.lib.drag_field(up, next.y * rawcore.field_range(up).per_point) }
+        }
+        _ => {}
+    }
+}
+
+priv fn Editor.point_grid(mut app: Editor, e: quark.ui.PointerEvent) {
+    match e.kind {
+        .Down { button, clicks } => {
+            if !(button is .Left) { return }
+            let .Some(at) = grid_of(app).hit(app.scroll, e.x, e.y) else { return }
+            if at >= app.lib.shown.len() { return }
+            let i = app.lib.shown[at]
+            if e.mods.cmd { app.lib.select_toggle(i) } else if e.mods.shift { app.lib.select_to(i) } else {
+                app.lib.select_only(i)
+                if clicks >= 2 { app.page = .Photo }
+            }
+        }
+        .Wheel { dy, precise, .. } => app.scroll = grid_of(app).limit_scroll(app.scroll + (if precise { dy } else { dy * 3.0 }))
+        _ => {}
+    }
+}
+
+priv fn Editor.point_photo(mut app: Editor, e: quark.ui.PointerEvent, mut cx: quark.app.UiContext) {
+    let frame = photo_frame(app)
+    let middle_x = frame.x + frame.w * 0.5
+    let middle_y = frame.y + frame.h * 0.5
+    let turn = std.f32.atan2(e.y - middle_y, e.x - middle_x) * 57.29578
+    let cropping = app.cropping is .Some(_)
+    match e.kind {
+        .Down { button, clicks } => {
+            if !(button is .Left) { return }
+            if cropping {
+                let inside = e.x >= frame.x && e.y >= frame.y && e.x <= frame.x + frame.w && e.y <= frame.y + frame.h
+                app.lib.hold(.Open)
+                app.hold = if inside { .CropMove(e.x, e.y) } else { .CropTurn(turn) }
+            } else if clicks == 2 {
+                app.zoom = if app.zoom is .None { .Some(app.zoom_place(e.x, e.y)) } else { .None }
+            } else if app.zoom is .Some(z) { app.hold = .Pan(e.x, e.y, z.0, z.1) }
+        }
+        .Move => match app.hold {
+            .Pan(x, y, zx, zy) => app.zoom = .Some(limit_zoom(app, zx - (e.x - x) / frame.w, zy - (e.y - y) / frame.h))
+            .CropMove(x, y) => {
+                let dx = (e.x - x) / frame.w
+                let dy = (e.y - y) / frame.h
+                app.lib.drag_edits { from, shot => rawcore.move_crop(from, dx, dy, shot) }
+            }
+            .CropTurn(from_turn) => {
+                let by = turn - from_turn
+                if by > 180.0 { by -= 360.0 }
+                if by < -180.0 { by += 360.0 }
+                app.lib.drag_edits { from, shot => rawcore.straighten(from, from.angle + by, shot) }
+            }
+            _ => {}
+        }
+        .Wheel { dx, dy, precise } => {
+            let pace: f32 = if precise { 1.0 } else { 3.0 }
+            if cropping {
+                if !(app.hold is .None) { return }
+                // A turn of the wheel is one step to undo, however many events it makes.
+                let e0 = app.lib.held_edits()
+                if e0 is .None { app.lib.hold(.Open) }
+                let .Some(i) = app.lib.open else { return }
+                let now = app.lib.photos[i.to_u64()].state.edits
+                let factor = std.f32.exp(-dy * pace * 0.004)
+                app.lib.drag_edits { _, shot => rawcore.scale_crop(now, factor, shot) }
+                app.turns += 1
+                cx.after(350, WHEEL_TIMER + app.turns)
+            } else if app.zoom is .Some(z) {
+                app.zoom = .Some(limit_zoom(app, z.0 + dx * pace / frame.w, z.1 + dy * pace / frame.h))
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn Editor.point_curve(mut app: Editor, e: quark.ui.PointerEvent) {
+    let x = (e.x - CURVE_PAD) / (e.width - 2.0 * CURVE_PAD)
+    let y = 1.0 - (e.y - CURVE_PAD) / (e.height - 2.0 * CURVE_PAD)
+    let .Some(i) = app.lib.open else { return }
+    match e.kind {
+        .Down { button, clicks } => {
+            let edits = app.lib.photos[i.to_u64()].state.edits
+            let .Some(press) = rawcore.curve_press(edits, x, y, 0.06) else { return }
+            let point = press.1
+            let start = press.0
+            if clicks >= 2 || !(button is .Left) {
+                app.edit_open { _, _ => rawcore.curve_remove(start, point) }
+                return
+            }
+            app.lib.hold(.Open)
+            if app.lib.is_holding() { app.hold = .Curve(point, start) }
+        }
+        .Move => if app.hold is .Curve(point, start) { app.lib.drag_edits { _, _ => rawcore.curve_move(start, point, x, y) } }
+        _ => {}
+    }
+}
+
+priv fn Editor.point_slider(mut app: Editor, field: rawcore.Field, e: quark.ui.PointerEvent) {
+    let .Some(i) = app.lib.open else { return }
+    let shot = app.lib.shot_of(i)
+    let run = e.width - 2.0 * THUMB
+    match e.kind {
+        .Down { button, clicks } => {
+            if !(button is .Left) { return }
+            if clicks == 2 {
+                app.stop_dragging(true)
+                app.lib.reset_field(app.reach(), field)
+                return
+            }
+            let thumb = THUMB + place_of(field, rawcore.field_value(app.lib.photos[i.to_u64()].state.edits, field, shot)) * run
+            let off = if std.f32.abs(thumb - e.x) <= 10.0 { thumb - e.x } else { 0.0 }
+            app.lib.hold(app.reach())
+            if !app.lib.is_holding() { return }
+            app.hold = .Slider(field, off)
+            app.slide(field, (e.x + off - THUMB) / run, shot)
+        }
+        .Move => if app.hold is .Slider(held, off) { if held == field { app.slide(field, (e.x + off - THUMB) / run, shot) } }
+        _ => {}
+    }
+}
+
+priv fn Editor.slide(mut app: Editor, field: rawcore.Field, place: f32, shot: rawcore.Shot) {
+    let .Some(from) = app.lib.held_edits() else { return }
+    app.lib.drag_field(field, value_at(field, std.num.clamp(place, 0.0, 1.0)) - rawcore.field_value(from, field, shot))
+}
+
+pub const SLIDERS: [rawcore.Field; 8] = [.Exposure, .Contrast, .Highlights, .Shadows, .Temperature, .Tint, .Saturation, .Angle]
+
+pub fn slider_id(f: rawcore.Field) -> str { "slider.${name_of(f)}" }
+
+/// Where a value lies along its slider, from 0 to 1. Kelvin are spread by ratio, as light changes.
+pub fn place_of(f: rawcore.Field, value: f32) -> f32 {
+    let r = rawcore.field_range(f)
+    let at = if f is .Temperature { std.f32.ln(value / r.least) / std.f32.ln(r.most / r.least) } else { (value - r.least) / (r.most - r.least) }
+    std.num.clamp(at, 0.0, 1.0)
+}
+
+pub fn value_at(f: rawcore.Field, place: f32) -> f32 {
+    let r = rawcore.field_range(f)
+    let v = if f is .Temperature { r.least * std.f32.pow(r.most / r.least, place) } else { r.least + (r.most - r.least) * place }
+    // Whole steps, so that a slider can be put back on 0.
+    let step: f32 = match f { .Exposure => 0.05, .Angle => 0.1, .Temperature => 50.0, _ => 1.0 }
+    std.f32.round(v / step) * step
+}
+
+pub fn name_of(f: rawcore.Field) -> str {
+    match f {
+        .Exposure => "Exposure"
+        .Contrast => "Contrast"
+        .Highlights => "Highlights"
+        .Shadows => "Shadows"
+        .Temperature => "Temperature"
+        .Tint => "Tint"
+        .Saturation => "Saturation"
+        .Angle => "Angle"
+    }
+}

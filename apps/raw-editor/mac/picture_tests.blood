@@ -1,0 +1,135 @@
+/// Runs the whole app over a folder of real photos, without a window, and saves what it would show.
+/// scripts/pictures.sh sets the folders; without them there is nothing to do.
+namespace raweditor.tests
+
+/// Lets the engine work until every photo it was asked for is as ready as it will get.
+priv fn catch_up(mut o: quark.app.Offscreen<raweditor.Editor, raweditor.Msg>, at_least: u8) needs { quark.app.SurfaceSource, ui.WindowHost, ui.MacUnsafeHost, raweditor.Engine, std.sys.Fs, std.sys.Clock } {
+    for _ in 0..400 {
+        std.sys.Clock.sleep(std.time.millis(25))
+        o.adapter.app.woke = true
+        o.work { mut app => raweditor.do_work(mut app) }
+        let app = o.adapter.app
+        let waiting = false
+        if app.page is .Photo { if app.lib.open is .Some(i) { waiting = app.ready[i.to_u64()] < at_least } }
+        else { for i in app.wanted.0 { if app.ready[i.to_u64()] < at_least { waiting = true } } }
+        if !waiting && !app.woke { break }
+    }
+    // The histogram comes after the picture it counts.
+    std.sys.Clock.sleep(std.time.millis(50))
+    o.adapter.app.woke = true
+    o.work { mut app => raweditor.do_work(mut app) }
+}
+
+test "pictures of every screen" {
+    provide { std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, raweditor.Engine, raweditor.Stage } {
+        let .Some(folder) = std.sys.Env.var("RAW_PICTURES_OF") else { return }
+        let .Some(to) = std.sys.Env.var("RAW_PICTURES_TO") else { return }
+        let options = quark.app.WindowOptions { title: "RAW Editor", width: 1280.0, height: 820.0, theme: raweditor.theme() }
+        let app = raweditor.Editor.new(folder)
+        app.start(std.path.join(to, "support"), std.path.join(to, "cache"))
+        let .Some(o) = quark.app.Offscreen.open<raweditor.Editor, raweditor.Msg>(move app, .None, options) else { return }
+        catch_up(mut o, 2)
+        assert o.adapter.app.lib.photos.len() > 3
+        o.picture(std.path.join(to, "1-grid.png"))
+
+        for k in [49u32, 51] { o.input(.Key { key: .Char { ch: k } }); o.input(.Key { key: .Right }) }
+        o.input(.Key { key: .Char { ch: 'x' } })
+        o.input(.Key { key: .Right })
+        for _ in 0..3 { o.input(.Key { key: .Right, mods: ui.Mods { shift: true } }) }
+        o.input(.Key { key: .Char { ch: 'e' } })
+        o.input(.Move { x: 500.0, y: 400.0 })
+        o.input(.Move { x: 620.0, y: 400.0 })
+        catch_up(mut o, 2)
+        o.picture(std.path.join(to, "2-grid-key-drag.png"))
+        o.input(.Key { key: .Escape })
+
+        o.input(.Key { key: .Tab })
+        catch_up(mut o, 3)
+        o.picture(std.path.join(to, "3-develop.png"))
+        let .Some(i) = o.adapter.app.lib.open else { assert false; return }
+        let shot = o.adapter.app.lib.shot_of(i)
+        let e = rawcore.with_field(rawcore.Edits { exposure: 0.6, contrast: 12.0, highlights: -45.0, shadows: 30.0, saturation: 14.0, ..rawcore.no_edits() }, .Temperature, shot.temperature + 700.0, shot)
+        if rawcore.curve_press(e, 0.25, 0.25, 0.02) is .Some(a) {
+            let down = rawcore.curve_move(a.0, a.1, 0.25, 0.2)
+            if rawcore.curve_press(down, 0.75, 0.8, 0.02) is .Some(b) { e = rawcore.curve_move(b.0, b.1, 0.75, 0.82) }
+        }
+        o.adapter.app.lib.set_edits(e)
+        o.act(.Worked)
+        catch_up(mut o, 3)
+        o.picture(std.path.join(to, "4-develop-edited.png"))
+        o.input(.Key { key: .Char { ch: 'r' } })
+        o.act(.Do(.Ratio(1.25)))
+        o.input(.Wheel { x: 500.0, y: 400.0, dy: -60.0, precise: true })
+        o.act(.Do(.KeepDrag))
+        o.adapter.app.lib.hold(.Open)
+        o.adapter.app.lib.drag_field(.Angle, 4.0)
+        o.adapter.app.lib.settle()
+        o.act(.Worked)
+        catch_up(mut o, 3)
+        o.picture(std.path.join(to, "5-crop.png"))
+        o.act(.Do(.CropDone))
+        o.act(.Do(.ToggleZoom))
+        catch_up(mut o, 4)
+        o.picture(std.path.join(to, "6-full-size.png"))
+        o.act(.Do(.ToggleZoom))
+        for s in [("7-export", raweditor.Sheet.Export), ("8-copy", .Copy), ("9-presets", .Presets), ("10-name", .Name), ("11-keys", .Keys)] {
+            o.act(.Do(.Open(s.1)))
+            o.picture(std.path.join(to, "${s.0}.png"))
+        }
+        o.act(.Do(.Open(.None)))
+        o.act(.Do(.ShowGrid))
+        catch_up(mut o, 2)
+        o.picture(std.path.join(to, "12-grid-after.png"))
+
+        let exports = std.path.join(to, "exports")
+        std.sys.Fs.make_dir_all(exports)?
+        o.adapter.app.export_longest = 1600
+        o.adapter.app.export_into(exports)
+        for _ in 0..400 {
+            let e = o.adapter.app.exports
+            if e.done + e.failed == e.total { break }
+            catch_up(mut o, 2)
+        }
+        assert o.adapter.app.exports.done == 4 && o.adapter.app.exports.failed == 0
+        assert std.sys.Fs.list(exports)?.len() == 4
+        assert o.adapter.app.notice == "Exported 4 photos"
+        raweditor.Engine.stop()
+        o.close()
+    }
+}
+
+test "timings of what must feel instant" {
+    provide { std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, raweditor.Engine, raweditor.Stage } {
+        let .Some(folder) = std.sys.Env.var("RAW_PICTURES_OF") else { return }
+        let .Some(to) = std.sys.Env.var("RAW_PICTURES_TO") else { return }
+        let options = quark.app.WindowOptions { title: "RAW Editor", width: 1440.0, height: 900.0, theme: raweditor.theme() }
+        let app = raweditor.Editor.new(folder)
+        app.start(std.path.join(to, "support"), std.path.join(to, "cache"))
+        let .Some(o) = quark.app.Offscreen.open<raweditor.Editor, raweditor.Msg>(move app, .None, options) else { return }
+        catch_up(mut o, 2)
+        let pages = [("grid drag", raweditor.Command.ShowGrid), ("photo drag", .ShowPhoto)]
+        for page in pages {
+            o.act(.Do(page.1.clone()))
+            catch_up(mut o, if o.adapter.app.page is .Photo { 3 } else { 2 })
+            if o.adapter.app.page is .Grid { o.act(.Do(.SelectAll)) }
+            o.input(.Key { key: .Char { ch: 101 } })
+            o.input(.Move { x: 400.0, y: 400.0 })
+            let from = std.sys.Clock.now()
+            for k in 1u64..=60 { o.input(.Move { x: 400.0 + k.to_f32(), y: 400.0 }) }
+            std.sys.Stdio.eprintln("${page.0}: ${(std.sys.Clock.now() - from) / 60_000} us a frame")
+            o.input(.Key { key: .Escape })
+        }
+        for _ in 0..4 {
+            // Long enough for the next one to be decoded ahead, as it is while a photo is looked at.
+            catch_up(mut o, 3)
+            for _ in 0..40 { std.sys.Clock.sleep(std.time.millis(25)); o.adapter.app.woke = true; o.work { mut app => raweditor.do_work(mut app) } }
+            let from = std.sys.Clock.now()
+            o.input(.Key { key: .Right })
+            let ms = (std.sys.Clock.now() - from) / 1_000_000
+            let .Some(i) = o.adapter.app.lib.open else { return }
+            let ready = raweditor.Engine.ready(i)
+            std.sys.Stdio.eprintln("next photo: $ms ms, ready $ready of 3")
+        }
+        o.close()
+    }
+}

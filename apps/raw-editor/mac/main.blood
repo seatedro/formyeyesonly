@@ -1,0 +1,13 @@
+namespace raweditor
+
+/// Opens the window. A folder named on the command line is opened, or else the last one.
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, ui.MacUnsafeHost, quark.app.MacWindow, Engine, Stage } {
+        let named = std.sys.Env.arg(0) ?? ""
+        let folder = if named.starts_with("-") { "" } else { named }
+        let options = quark.app.WindowOptions { title: "RAW Editor", width: 1280.0, height: 820.0, min_width: 860.0, min_height: 560.0, theme: theme() }
+        let status = quark.app.run_ui_with<Editor, Msg>(Editor.new(folder), .None, options) { mut app => do_work(mut app) }
+        Engine.stop()
+        status
+    }
+}
