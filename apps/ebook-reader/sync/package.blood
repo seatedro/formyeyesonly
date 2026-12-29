@@ -1,0 +1,8 @@
+/// Ties a recording of a book to its text, so that the page can follow the voice. It does no speech
+/// recognition itself: an app gives it the words that were heard, with their times.
+Package {
+    name: "sync"
+    src: "."
+    caps: []
+    deps: [Dep { name: "book", caps: [] }]
+}

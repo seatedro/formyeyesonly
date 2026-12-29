@@ -4,6 +4,6 @@ Package {
     name: "book.cabi"
     src: "."
     caps: []
-    deps: [Dep { name: "book", caps: [] }]
+    deps: [Dep { name: "book", caps: [] }, Dep { name: "sync", caps: [] }]
     ffi: Ffi { symbols: ["book_*", "@indirect"] }
 }

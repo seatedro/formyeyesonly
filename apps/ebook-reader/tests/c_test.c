@@ -1,5 +1,5 @@
 /* Uses the library from C the way an app would. Usage: c_test BOOK.epub */
-#include "book_host.h"
+#include "book_sync.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +29,56 @@ static uint8_t *file; static size_t file_length;
 /* Runs a function that fills a buffer, asking for its length first. */
 #define FETCH(name, call) uint64_t name##_n = 0; { uint8_t *o = NULL; size_t o_len = 0; uint64_t *need = &name##_n; CHECK((call) == BOOK_OK); } \
     uint8_t *name = calloc(1, name##_n + 1); { uint8_t *o = name; size_t o_len = name##_n; uint64_t *need = &name##_n; CHECK((call) == BOOK_OK); }
+
+/* Reads the first long section aloud, a word every 300 ms, and follows it. */
+static void follow(uint64_t b) {
+    uint64_t ch = 0, sync = 0, again = 0;
+    for (uint64_t s = 0; book_chapter_open(b, s, &ch) == BOOK_OK; s++) {
+        FETCH(text, book_chapter_text(ch, o, o_len, need));
+        if (text_n < 4000) { free(text); book_chapter_close(ch); continue; }
+        char *json = malloc(text_n * 24 + 400), *p = json;
+        p += sprintf(p, "{\"version\":1,\"recogniser\":\"test\",\"language\":\"en\",\"tracks\":[{\"name\":\"a\",\"duration\":9000000,\"words\":[");
+        int words = 0;
+        for (uint64_t i = 0; i < text_n; ) {
+            while (i < text_n && text[i] <= ' ') i++;
+            if (i == text_n) break;
+            p += sprintf(p, words++ ? ",\"" : "\"");
+            for (; i < text_n && text[i] > ' '; i++) if (text[i] != '"' && text[i] != '\\') *p++ = text[i];
+            *p++ = '"';
+        }
+        p += sprintf(p, "],\"starts\":[");
+        for (int i = 0; i < words; i++) p += sprintf(p, i ? ",%d" : "%d", i * 300);
+        p += sprintf(p, "],\"ends\":[");
+        for (int i = 0; i < words; i++) p += sprintf(p, i ? ",%d" : "%d", i * 300 + 280);
+        p += sprintf(p, "]}]}");
+        CHECK(book_sync_align(b, (uint8_t *)json, p - json, &sync) == BOOK_OK);
+        FETCH(file, book_sync_save(sync, o, o_len, need));
+        CHECK(book_sync_close(sync) == BOOK_OK && book_sync_open(file, file_n, &again) == BOOK_OK);
+        FETCH(summary, book_sync_summary(again, o, o_len, need));
+        CHECK(strstr((char *)summary, "\"sections\":["));
+        uint32_t fits = 0;
+        CHECK(book_sync_fits(again, ch, &fits) == BOOK_OK && fits == 1);
+        book_cabi_Spoken w; book_cabi_Moment m; uint64_t n = 0;
+        int known = 0;
+        for (int i = 0; i < words; i++) {
+            CHECK(book_sync_spoken(again, 0, i * 300 + 100, &w) == BOOK_OK);
+            if (!w.known) continue;
+            CHECK(w.start < w.end && w.end <= text_n && w.sentence_start <= w.start && w.sentence_end >= w.end && w.until > (uint32_t)i * 300 + 100);
+            CHECK(book_sync_moment(again, w.section, w.start, &m) == BOOK_OK && m.known && m.start == w.start);
+            known++;
+        }
+        CHECK(known > words * 95 / 100);
+        CHECK(book_sync_words(again, w.section, 0, text_n, NULL, 0, &n) == BOOK_OK && n > 100);
+        CHECK(book_sync_spoken(again, 5, 0, &w) == BOOK_MISSING);
+        CHECK(book_sync_open(file, file_n - 1, &sync) == BOOK_MALFORMED && sync == 0);
+        CHECK(book_sync_align(b, (uint8_t *)"{}", 2, &sync) == BOOK_MALFORMED);
+        CHECK(book_sync_close(again) == BOOK_OK && book_sync_close(again) == BOOK_BAD_HANDLE);
+        printf("followed %d of %d words\n", known, words);
+        free(text); free(json); free(file); free(summary);
+        book_chapter_close(ch);
+        return;
+    }
+}
 
 static void *read_all(void *unused) {
     (void)unused;
@@ -99,6 +149,8 @@ int main(int argc, char **argv) {
     uint8_t few[4] = { 9, 9, 9, 9 };
     CHECK(book_resource(b, (const uint8_t *)"META-INF/container.xml", 22, few, 3, &needed) == BOOK_OK && needed > 3 && few[3] == 9);
     CHECK(book_chapter_open(b, 0, &ch) == BOOK_OK);
+    follow(b);
+    CHECK(book_sync_narration(b, &(uint64_t){ 0 }) == BOOK_MISSING);
     CHECK(book_close(b) == BOOK_OK && book_close(b) == BOOK_BAD_HANDLE);
     CHECK(book_page_start(ch, 0, &(uint32_t){ 0 }) == BOOK_NOT_LAID_OUT);
     book_cabi_LayoutInfo l;

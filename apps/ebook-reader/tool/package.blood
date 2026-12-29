@@ -4,5 +4,5 @@ Package {
     src: "."
     entry: "booktool.main"
     caps: [.Fs, .Stdio, .Env]
-    deps: [Dep { name: "book", caps: [] }]
+    deps: [Dep { name: "book", caps: [] }, Dep { name: "sync", caps: [] }]
 }

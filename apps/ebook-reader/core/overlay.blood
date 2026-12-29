@@ -1,0 +1,83 @@
+/// Narration that comes with an EPUB 3 book: Media Overlays, which say when each piece of text is read out.
+namespace book
+
+/// One piece of text and the stretch of audio that reads it.
+@derive(std.Eq, std.Show)
+pub struct Clip {
+    pub section: u32
+    /// The id of the element that is read, or "" for the whole section.
+    pub fragment: str
+    /// The path of the audio file in the book, for [[Book.resource]].
+    pub audio: str
+    pub from: u32
+    /// In milliseconds like `from`. The end of time if the clip runs to the end of the file.
+    pub to: u32
+}
+
+/// The most clips read from one book.
+priv const MAX_CLIPS: u64 = 2_000_000
+
+/// The clips of a book in the order they are played, or none if it has no narration.
+pub fn Book.narration(b: Book) -> Vec<Clip> fails { BookError } {
+    let out: Vec<Clip> = []
+    let opf = package_path(b.archive)?
+    let d = Dom.parse(fetch_text(b.archive, opf)?, .Xml)?
+    let .Some(package) = d.find(0, "package") else { return out }
+    let .Some(manifest) = d.child(package, "manifest") else { return out }
+    let by_id = Names.new()
+    for at in d.children(manifest) { if d.name(at) == "item" { by_id.add(d.attr_or(at, "id"), at) } }
+    by_id.seal()
+    let by_path = Names.new()
+    for i in 0..b.info.sections.len() { by_path.add(b.info.sections[i].path, i.to_u32()) }
+    by_path.seal()
+    let overlays: Vec<(u32, str)> = []
+    for at in d.children(manifest) {
+        let overlay = d.attr_or(at, "media-overlay")
+        if d.name(at) != "item" || overlay == "" { continue }
+        let path = resolve_path(opf, d.attr_or(at, "href")) ?? continue
+        let section = by_path.find(path) ?? continue
+        let item = by_id.find(overlay) ?? continue
+        let smil = resolve_path(opf, d.attr_or(item, "href")) ?? continue
+        overlays.push((section, smil))
+    }
+    overlays.sort_by { (a: (u32, str), b: (u32, str)) -> std.Ordering => a.0.cmp(b.0) }
+    for o in overlays {
+        // One broken file leaves its chapter without narration, not the book.
+        try { b.read_smil(o.1, by_path, mut out)? } catch { _ => {} }
+    }
+    out
+}
+
+priv fn Book.read_smil(b: Book, path: str, by_path: Names, mut out: Vec<Clip>) fails { BookError } {
+    let d = Dom.parse(fetch_text(b.archive, path)?, .Xml)?
+    for id in 1..d.nodes.len().to_u32() {
+        if d.name(id) != "par" { continue }
+        if out.len() >= MAX_CLIPS { return }
+        let text = d.child(id, "text") ?? continue
+        let audio = d.child(id, "audio") ?? continue
+        let .Inside { path: page, fragment } = resolve(path, d.attr_or(text, "src")) else { continue }
+        let .Inside { path: file, .. } = resolve(path, d.attr_or(audio, "src")) else { continue }
+        let section = by_path.find(page) ?? continue
+        let from = clock_value(d.attr_or(audio, "clipbegin")) ?? 0
+        let to = clock_value(d.attr_or(audio, "clipend")) ?? std.u32.MAX
+        if to <= from { continue }
+        out.push(Clip { section, fragment, audio: file, from, to })
+    }
+}
+
+/// A SMIL clock value in milliseconds: "1:02:03.5", "02:03", "12.5s", "300ms", "2min", "1h" or "12.5".
+priv fn clock_value(s: str) -> Option<u32> {
+    let t = s.trim()
+    if t == "" { return .None }
+    let seconds: f64 = 0.0
+    if t.contains(":") {
+        for part in t.split(":") { seconds = seconds * 60.0 + (try std.num.parse_f64(part)).ok()? }
+    } else {
+        let unit = 1.0
+        for (name, worth) in [("ms", 0.001f64), ("min", 60.0), ("h", 3600.0), ("s", 1.0)] {
+            if t.ends_with(name) { unit = worth; t = t[0..t.len() - name.len()].clone(); break }
+        }
+        seconds = (try std.num.parse_f64(t)).ok()? * unit
+    }
+    if seconds >= 0.0 && seconds < 1_000_000.0 { .Some((seconds * 1000.0 + 0.5).to_u32()) } else { .None }
+}

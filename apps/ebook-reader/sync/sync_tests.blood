@@ -1,0 +1,264 @@
+namespace sync
+
+priv const STORY: str = """
+It was a bright cold day in April, and the clocks were striking. Mr. Winterbottom hurried along the narrow street with his collar turned up against the wind.
+Nobody had seen the lamplighter since Tuesday. His ladder still leaned by the bakery door, and a grey cat had made its bed on the lowest rung.
+“You will not find him,” said the baker, wiping flour from her hands. “He owed me 21 shillings, and he left before the bells of St. Mary rang.”
+The old harbour was empty except for three boats. A boy sat mending nets beside the water and sang a song about a whale that swallowed the moon.
+Winterbottom asked whether anyone had sailed that morning. The boy shook his head slowly, then pointed toward the lighthouse on the far side of the bay.
+"""
+
+priv fn story(text: str) -> Vec<Section> {
+    let breaks: Vec<u32> = [0]
+    for i in 0..text.len() { if text.byte(i) == '\n' { breaks.push(i.to_u32() + 1) } }
+    [Section { path: "one.xhtml", text: text.clone(), breaks }]
+}
+
+/// What a recogniser would hear: a word every 300 ms from `at`.
+priv fn say(name: str, text: str, at: u32) -> Track {
+    let t = Track { name: name.clone(), duration: 0, words: [], starts: [], ends: [] }
+    let time = at
+    for w in text.replace("\n", " ").split(" ") {
+        if w == "" { continue }
+        t.words.push(w.clone())
+        t.starts.push(time)
+        t.ends.push(time + 280)
+        time += 300
+    }
+    t.duration = time + 500
+    t
+}
+
+priv fn heard(tracks: Vec<Track>) -> Transcript { Transcript { version: 1, recogniser: "test", language: "en", pauses_in_words: false, tracks: tracks.clone() } }
+
+priv fn text_at(sections: Vec<Section>, s: Sync, track: u32, time: u32) -> str {
+    let .Some(w) = s.spoken(track, time) else { return "nothing" }
+    if w.known == 0 { return "unknown" }
+    sections[w.section.to_u64()].text[w.start.to_u64()..w.end.to_u64()].clone()
+}
+
+priv fn check_order(s: Sync) {
+    for i in 1..s.words.len() {
+        let (a, b) = (s.words[i - 1], s.words[i])
+        assert a.section < b.section || a.end <= b.start
+    }
+    for w in s.words { assert w.from <= w.to && w.start < w.end && w.confidence >= 1 && w.confidence <= 100 }
+}
+
+test "every word of a clean reading gets its time" {
+    let sections = story(STORY)
+    let s = align("id", sections, heard([say("a.mp3", STORY, 1000)]))
+    check_order(s)
+    assert s.words.len() == words_of(STORY, true).len()
+    assert text_at(sections, s, 0, 1000) == "It" && text_at(sections, s, 0, 1650) == "a"
+    for i in 0..s.words.len() { assert s.words[i].from == 1000 + i.to_u32() * 300 && s.words[i].confidence == 100 }
+}
+
+test "credits, announcements and wrong names don't disturb the rest" {
+    let sections = story(STORY)
+    let spoken = STORY.replace("Mr. Winterbottom", "mister winter bottom").replace("21", "twenty one").replace("St. Mary", "saint merry").replace("grey", "gray").replace("lamplighter", "lamp lighter").replace("Winterbottom asked", "win to bottom asked")
+    let text = "This is a recording for everyone read by a volunteer of the story of the lamplighter chapter one $spoken End of chapter one this recording belongs to everyone"
+    let s = align("id", sections, heard([say("a.mp3", text, 0)]))
+    check_order(s)
+    assert text_at(sections, s, 0, 1500) == "unknown"
+    assert s.words.len() >= words_of(STORY, true).len() - 2
+    assert s.words[0].from == 18 * 300
+    let last = s.words[s.words.len() - 1]
+    assert last.end.to_u64() >= STORY.rfind("bay")? && last.end.to_u64() <= STORY.rfind("bay")? + 3
+}
+
+test "a passage left out stays without times" {
+    let sections = story(STORY)
+    let from = STORY.find("“You will")?
+    let to = STORY.find("Winterbottom asked")?
+    let s = align("id", sections, heard([say("a.mp3", "${STORY[0..from]} ${STORY[to..]}", 0)]))
+    check_order(s)
+    for w in s.words { assert w.end.to_u64() <= from || w.start.to_u64() >= to }
+    assert s.words.len() + words_of(STORY[from..to], true).len() == words_of(STORY, true).len()
+    let .Some(m) = s.moment(0, from.to_u32() + 10) else { assert false; return }
+    assert m.known == 0 && m.start.to_u64() == to
+}
+
+test "files may come in any order and hold other things" {
+    let sections = story(STORY)
+    let half = STORY.find("“You will")?
+    let other = "the quick brown fox jumps over the lazy dog while seven wizards quietly drink warm milk behind the stables every single night of the year"
+    let s = align("id", sections, heard([say("10.mp3", STORY[half..].clone(), 0), say("extra.mp3", other, 0), say("9.mp3", STORY[0..half].clone(), 0)]))
+    check_order(s)
+    assert s.words.len() == words_of(STORY, true).len()
+    assert text_at(sections, s, 0, 0) == "You" && text_at(sections, s, 1, 3000) == "nothing" && text_at(sections, s, 2, 0) == "It"
+}
+
+test "sentences the recogniser missed are worked out if their time fits" {
+    let sections = story(STORY)
+    let t = say("a.mp3", STORY, 0)
+    let cut = Track { name: "a.mp3", duration: t.duration, words: [], starts: [], ends: [] }
+    for i in 0..t.words.len() {
+        if i >= 40 && i < 70 { continue }
+        cut.words.push(t.words[i].clone())
+        cut.starts.push(t.starts[i])
+        cut.ends.push(t.ends[i])
+    }
+    let s = align("id", sections, heard([cut]))
+    check_order(s)
+    assert s.words.len() == words_of(STORY, true).len()
+    for w in s.words { if w.confidence < 50 { assert w.from >= 40 * 300 - 20 && w.to <= 70 * 300 } }
+}
+
+test "the announcement of a chapter's end is not the heading of the next" {
+    let sections = story("CHAPTER VIII\n${STORY}\nCHAPTER IX\nThe morning was grey.")
+    let s = align("id", sections, heard([say("a.mp3", "Chapter eight $STORY Chapter eight", 0)]))
+    check_order(s)
+    assert s.words[0].start == 0 && s.words[1].start == 8
+    assert s.words[s.words.len() - 1].end.to_u64() <= STORY.len() + 13
+}
+
+test "a part read out of order in one file is still found" {
+    let thanks = "My warmest thanks go to the harbour master, who answered every foolish question about ropes, tides and lanterns, and to my sister, whose patience with early drafts was greater than any author deserves. The mistakes that remain are mine."
+    let sections = story("$thanks\n$STORY")
+    let s = align("id", sections, heard([say("a.m4b", "$STORY $thanks", 0)]))
+    check_order(s)
+    assert s.words.len() == words_of(sections[0].text, true).len()
+    assert text_at(sections, s, 0, 0) == "It" && s.words[0].from > 40_000
+}
+
+test "another book matches nothing" {
+    let other = "Call me Ishmael. Some years ago, never mind how long precisely, having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world. It is a way I have of driving off the spleen and regulating the circulation."
+    assert align("id", story(STORY), heard([say("a.mp3", other, 0)])).words.len() == 0
+    assert align("id", story(""), heard([say("a.mp3", other, 0)])).words.len() == 0
+    assert align("id", story(STORY), heard([say("a.mp3", "", 0)])).words.len() == 0
+}
+
+test "phrases timed as one are shared out over their words" {
+    let sections = story(STORY)
+    let t = Track { name: "a", duration: 100_000, words: STORY.replace("\n", " ").split(". "), starts: [], ends: [] }
+    for i in 0..t.words.len().to_u32() { t.starts.push(i * 4000); t.ends.push(i * 4000 + 3500) }
+    let s = align("id", sections, heard([t]))
+    check_order(s)
+    assert s.words.len() + 2 >= words_of(STORY, true).len()
+    assert text_at(sections, s, 0, 1700) == "in" || text_at(sections, s, 0, 1700) == "April"
+}
+
+test "lookups agree in both directions" {
+    let sections = story(STORY)
+    let s = align("id", sections, heard([say("a.mp3", STORY, 0)]))
+    for w in s.words {
+        let .Some(m) = s.moment(w.section, w.start) else { assert false; return }
+        assert m.known == 1 && m.at == w.from
+        let .Some(k) = s.spoken(m.track, m.at) else { assert false; return }
+        assert k.start == w.start && k.sentence_start <= k.start && k.sentence_end >= k.end && k.until > m.at
+    }
+    let (a, b) = s.range(0, 0, 9)
+    assert a == 0 && b == 3
+    assert s.fits(0, STORY) && !s.fits(0, "x") && !s.fits(1, STORY)
+}
+
+test "a file comes back as it was saved" {
+    let s = align("id", story(STORY), heard([say("a.mp3", STORY, 1000), say("b.mp3", "nothing", 0)]))
+    let file = s.to_bytes()
+    let back = Sync.from_bytes(file)?
+    assert back == s
+    assert file.len() < s.words.len() * 6 + 200
+    let newer = file.clone()
+    newer[4] = 9
+    assert (try Sync.from_bytes(newer)) == Result.Err(SyncError.Newer)
+}
+
+test "damaged files are refused" (seed: u64) {
+    let file = align("id", story(STORY), heard([say("a.mp3", STORY, 1000)])).to_bytes()
+    let state = seed * 7919 + 1
+    for _ in 0..40 {
+        state = (state * 1103515245 + 12345) % 2147483648
+        let bad = file.clone()
+        bad[5 + state / 7 % (file.len() - 5)] = (state / 65536 % 256).to_u8()
+        if bad == file { continue }
+        assert (try Sync.from_bytes(bad)) is .Err(_)
+        // With the check put right, nothing may trap.
+        let n = bad.len() - 4
+        let sum = std.hash.crc32(bad[0..n])
+        for k in 0u32..4 { bad[n + k.to_u64()] = (sum >> (k * 8) & 255).to_u8() }
+        let _ = try Sync.from_bytes(bad)
+        let _ = try Sync.from_bytes(bad[0..state % n])
+    }
+}
+
+test "narration in a book needs no recognition" {
+    let b = book.Book.open(book.narrated("<p><span id='s'><span id='w1'>One</span> <span id='w2'>two</span>.</span> <span id='t'>Three four.</span></p><p>Five.</p>", """
+<par><text src='../text/c.xhtml#s'/><audio src='../audio/c.mp3' clipBegin='1s' clipEnd='2s'/></par>
+<par><text src='../text/c.xhtml#w1'/><audio src='../audio/c.mp3' clipBegin='1s' clipEnd='1.5s'/></par>
+<par><text src='../text/c.xhtml#w2'/><audio src='../audio/c.mp3' clipBegin='1.5s' clipEnd='2s'/></par>
+<par><text src='../text/c.xhtml#t'/><audio src='../audio/c.mp3' clipBegin='2s' clipEnd='4s'/></par>
+""")?)?
+    let .Some(s) = narration_of(mut b)? else { assert false; return }
+    assert [(w.start, w.end, w.from) for w in s.words] == [(0u32, 3u32, 1000u32), (4, 7, 1500), (9, 20, 2000)]
+    assert s.tracks[0].name == "OEBPS/audio/c.mp3" && s.tracks[0].duration == 4000
+    assert Sync.from_bytes(s.to_bytes())? == s
+    let plain = book.Book.open(book.one_chapter("<p>One.</p>", "")?)?
+    assert narration_of(mut plain)? is .None
+}
+
+test "a clip without an end lasts to the end of its file" {
+    let b = book.Book.open(book.narrated("<p id='p'>One two three.</p>", "<par><text src='../text/c.xhtml#p'/><audio src='../audio/c.mp3' clipBegin='1s'/></par>")?)?
+    let .Some(s) = narration_of(mut b)? else { assert false; return }
+    let .Some(late) = s.spoken(0, 600_000) else { assert false; return }
+    assert late.known == 1 && late.until > 80_000_000
+    assert Sync.from_bytes(s.to_bytes())? == s
+}
+
+/// So many words in an order that depends on `seed`.
+priv fn jumble(count: u64, seed: u64) -> str {
+    let words = ["harbour", "lantern", "whisper", "marble", "orchard", "thunder", "velvet", "compass", "willow", "ember", "glacier", "saffron"]
+    let out = ""
+    let n = seed
+    for _ in 0..count { n = (n * 1103515245 + 12345) % 2147483648; out.push(words[n / 65536 % 12]); out.push(" ") }
+    out
+}
+
+test "another translation, another book and extra material are told apart" {
+    let text = jumble(2400, 7)
+    let other = jumble(2400, 8)
+    // Eleven words kept, then fourteen put differently.
+    let reworded = ""
+    let k: u64 = 0
+    for w in text.split(" ") { reworded.push(if k % 25 < 11 { w } else { "different" }); reworded.push(" "); k += 1 }
+    let sections = story(text)
+    let cases: Vec<(Vec<Track>, str)> = []
+    cases.push(([say("a", text, 0)], "good"))
+    cases.push(([say("a", other, 0)], "none"))
+    cases.push(([say("a", reworded, 0)], "loose"))
+    cases.push(([say("a", text, 0), say("b", other, 0), say("c", other, 0)], "good"))
+    for (tracks, verdict) in cases {
+        let m = Sync.from_bytes(align("id", sections, heard(tracks)).to_bytes())?.summary()
+        assert m.verdict == verdict
+        assert verdict != "good" || m.agreement == 100
+    }
+}
+
+test "a pause counted into the next word is taken out again" {
+    let sections = story(STORY)
+    let plain = say("a.mp3", STORY, 1000)
+    // Two seconds of silence before every tenth word, inside its time.
+    let t = plain.clone()
+    let shift: u32 = 0
+    for i in 0..t.words.len() {
+        t.starts[i] = t.starts[i] + shift
+        if i % 10 == 9 { shift += 2000 }
+        t.ends[i] = plain.starts[i] + 300 + shift
+    }
+    let as_heard = heard([t.clone()])
+    let marked = heard([t])
+    marked.pauses_in_words = true
+    let early = align("id", sections, as_heard)
+    let right = align("id", sections, marked)
+    assert early.words.len() == right.words.len()
+    for i in 0..right.words.len() {
+        let (a, b) = (early.words[i], right.words[i])
+        assert a.start == b.start && b.from >= a.from && b.from <= b.to
+        if i % 10 == 9 && b.confidence >= 50 { assert b.from > a.from + 1000 }
+    }
+}
+
+test "a transcript that says nothing about pauses is taken as it is" {
+    let t = Transcript.from_json("{\"version\":1,\"recogniser\":\"x\",\"language\":\"en\",\"tracks\":[]}")?
+    assert !t.pauses_in_words
+}

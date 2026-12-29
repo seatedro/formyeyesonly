@@ -1,0 +1,120 @@
+/// The C functions for following a recording. `include/book_sync.h` describes them for the caller.
+namespace book.cabi
+
+priv const SYNCS: std.hot.BoxKey<Vec<sync.Sync>> = std.hot.box_key<Vec<sync.Sync>>()
+
+@repr(C) @derive(Copy)
+pub struct Spoken { pub known: u32, pub section: u32, pub start: u32, pub end: u32, pub sentence_start: u32, pub sentence_end: u32, pub until: u32, pub confidence: u32 }
+
+@repr(C) @derive(Copy)
+pub struct Moment { pub known: u32, pub track: u32, pub at: u32, pub section: u32, pub start: u32, pub end: u32 }
+
+@repr(C) @derive(Copy)
+pub struct TimedWord { pub start: u32, pub end: u32, pub track: u32, pub from: u32, pub to: u32, pub confidence: u32 }
+
+priv fn sync_code(e: sync.SyncError) -> i32 { match e { .Malformed { .. } => MALFORMED, .Newer => NEWER } }
+
+priv fn keep_sync(move s: sync.Sync, mut out: u64) -> i32 {
+    let slot: Vec<sync.Sync> = [s]
+    match std.hot.try_box_new_shared_with_key(move slot, SYNCS) {
+        .Ok(id) => { out = id; OK }
+        .Err(_) => TOO_LARGE
+    }
+}
+
+priv fn with_sync(handle: u64, f: |mut sync.Sync| -> i32) -> i32 {
+    match std.hot.try_box_lease<Vec<sync.Sync>>(handle, SYNCS) {
+        .Busy => BUSY
+        .Invalid => BAD_HANDLE
+        .Claimed((lease, data)) => {
+            let answer = f(mut data[0])
+            std.hot.box_restore(move lease, move data)
+            answer
+        }
+    }
+}
+
+@export("book_sync_align")
+pub fn c_sync_align(handle: u64, transcript: [u8], mut sync_out: u64) -> i32 {
+    sync_out = 0
+    let text = std.text.from_utf8_slice(transcript) catch { _ => return MALFORMED }
+    let t = try { sync.Transcript.from_json(text)? } catch { e => return sync_code(e) }
+    let sections: Vec<sync.Section> = []
+    let id = ""
+    let answer = with_book(handle) { mut b =>
+        id = b.book.info.identity.hash.clone()
+        match try sync.sections_of(mut b.book) { .Ok(s) => { sections = s; OK }, .Err(e) => code(e) }
+    }
+    // The book is free again while the words are compared.
+    if answer != OK { return answer }
+    keep_sync(sync.align(id, sections, t), mut sync_out)
+}
+
+@export("book_sync_narration")
+pub fn c_sync_narration(handle: u64, mut sync_out: u64) -> i32 {
+    sync_out = 0
+    let found: Option<sync.Sync> = .None
+    let answer = with_book(handle) { mut b => match try sync.narration_of(mut b.book) { .Ok(s) => { found = s; OK }, .Err(e) => code(e) } }
+    if answer != OK { return answer }
+    let .Some(s) = move found else { return MISSING }
+    keep_sync(move s, mut sync_out)
+}
+
+@export("book_sync_open")
+pub fn c_sync_open(file: [u8], mut sync_out: u64) -> i32 {
+    sync_out = 0
+    let s = try { sync.Sync.from_bytes(file)? } catch { e => return sync_code(e) }
+    keep_sync(move s, mut sync_out)
+}
+
+@export("book_sync_close")
+pub fn c_sync_close(handle: u64) -> i32 {
+    match std.hot.try_box_lease<Vec<sync.Sync>>(handle, SYNCS) {
+        .Busy => BUSY
+        .Invalid => BAD_HANDLE
+        .Claimed((lease, _)) => { std.hot.box_retire(move lease); OK }
+    }
+}
+
+@export("book_sync_save")
+pub fn c_sync_save(handle: u64, mut out: [u8], mut needed: u64) -> i32 { with_sync(handle) { mut s => give(s.to_bytes(), mut out, mut needed) } }
+
+@export("book_sync_summary")
+pub fn c_sync_summary(handle: u64, mut out: [u8], mut needed: u64) -> i32 { with_sync(handle) { mut s => give(std.json.encode(s.summary()), mut out, mut needed) } }
+
+@export("book_sync_fits")
+pub fn c_sync_fits(handle: u64, chapter: u64, mut fits: u32) -> i32 {
+    fits = 0
+    let section: u64 = 0
+    let text = ""
+    let answer = with_chapter(chapter) { mut c => section = c.chapter.section.to_u64(); text = c.chapter.text.clone(); OK }
+    if answer != OK { return answer }
+    with_sync(handle) { mut s => fits = if s.fits(section, text) { 1 } else { 0 }; OK }
+}
+
+@export("book_sync_spoken")
+pub fn c_sync_spoken(handle: u64, track: u32, time: u32, mut spoken: Spoken) -> i32 {
+    with_sync(handle) { mut s =>
+        let .Some(k) = s.spoken(track, time) else { return MISSING }
+        spoken = Spoken { known: k.known, section: k.section, start: k.start, end: k.end, sentence_start: k.sentence_start, sentence_end: k.sentence_end, until: k.until, confidence: k.confidence }
+        OK
+    }
+}
+
+@export("book_sync_moment")
+pub fn c_sync_moment(handle: u64, section: u32, offset: u32, mut moment: Moment) -> i32 {
+    with_sync(handle) { mut s =>
+        let .Some(m) = s.moment(section, offset) else { return MISSING }
+        moment = Moment { known: m.known, track: m.track, at: m.at, section: m.section, start: m.start, end: m.end }
+        OK
+    }
+}
+
+@export("book_sync_words")
+pub fn c_sync_words(handle: u64, section: u32, start: u32, end: u32, mut out: [TimedWord], mut needed: u64) -> i32 {
+    with_sync(handle) { mut s =>
+        let (from, to) = s.range(section, start, end)
+        let words = [TimedWord { start: w.start, end: w.end, track: w.track, from: w.from, to: w.to, confidence: w.confidence } for w in s.words.view_of()[from..to]]
+        give_all(words, mut out, mut needed)
+    }
+}

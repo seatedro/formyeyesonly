@@ -1,0 +1,45 @@
+namespace sync
+
+priv fn keys(text: str) -> str { std.text.join([w.key.clone() for w in words_of(text, true)], " ") }
+
+test "print and speech come to one form" {
+    assert keys("Mr. Bennet’s café, naïve—don’t!") == "mr bennets cafe naive dont"
+    assert keys("mister bennets cafe naive don't") == "mr bennets cafe naive dont"
+    assert keys("Smith & Co.") == keys("smith and company")
+    assert keys("“To-morrow,” said Œdipus") == "to morrow said oedipus"
+}
+
+test "numbers are the same in digits, words and Roman numerals" {
+    for same in [
+        ("1813", "eighteen thirteen"), ("1,813", "one thousand eight hundred and thirteen"), ("1905", "nineteen oh five"), ("1800", "eighteen hundred")
+        ("Chapter XIV.", "chapter fourteen"), ("Chapter I", "chapter one"), ("Henry VIII", "henry the eighth"), ("21st", "twenty-first"), ("£10,000 a year", "ten thousand a year")
+        ("200,000", "two hundred thousand"), ("5 hundred", "five hundred"), ("1840", "eighteen forty"), ("1846", "eighteen forty six"), ("4,100,250", "four million one hundred thousand two hundred and fifty")
+    ] { assert keys(same.0).replace("the ", "") == keys(same.1).replace("the ", "") }
+    assert keys("I did, and I MIX it") == "i did and i mix it"
+    assert keys("one or two. Three") == "1 or 2 3"
+    assert keys("twenty. One") == "20 1"
+    assert keys("three and four") == "3 and 4"
+}
+
+test "words know their place in the text" {
+    let text = "Ah, “twenty-one” Élan 北京"
+    let found = [text[w.start.to_u64()..w.end.to_u64()].clone() for w in words_of(text, true)]
+    assert found == ["Ah", "twenty-one", "Élan", "北", "京"]
+}
+
+test "sentences end at full stops but not after Mr. or initials" {
+    let text = "Chapter I\nMr. J. Smith came. “Why?” he asked. “Go!” She left"
+    let found = [text[s.0.to_u64()..s.1.to_u64()].clone() for s in sentences_of(text, [0, 10])]
+    assert found == ["Chapter I", "Mr. J. Smith came.", "“Why?” he asked.", "“Go!”", "She left"]
+}
+
+test "any text can be cut" (seed: u64, mut t: std.Tape) {
+    let text = t.utf8(200)
+    let last: u32 = 0
+    for w in words_of(text, true) {
+        assert w.start >= last && w.end > w.start && w.end.to_u64() <= text.len() && w.key != ""
+        assert text.is_char_boundary(w.start.to_u64()) && text.is_char_boundary(w.end.to_u64())
+        last = w.end
+    }
+    for s in sentences_of(text, [0]) { assert s.0 < s.1 }
+}

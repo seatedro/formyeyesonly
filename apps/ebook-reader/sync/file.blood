@@ -1,0 +1,169 @@
+/// The file a finished alignment is saved in.
+///
+/// It starts with "SYNC" and a version, and ends with a CRC-32 of all before it. Numbers are LEB128: seven
+/// bits a byte, the lowest first. Times are in hundredths of a second. Words are saved in the order of the
+/// text as differences from the word before, which takes about five bytes a word.
+///
+///     "SYNC", version
+///     book, maker                          text: length in bytes, then UTF-8
+///     tracks: count, then name, duration in milliseconds, words heard, in the book, agreed
+///     sections: count, then path, length, check (4 bytes),
+///         sentences: count, then bytes from the end of the last one, length
+///         runs: count, then track, words, time of the first word, then for each word
+///             bytes from the end of the last word, length, time since the last word's start * 2 (odd if
+///             earlier), how long it lasts, confidence (1 byte)
+namespace sync
+
+pub const FILE_VERSION: u8 = 1
+priv const MAGIC: str = "SYNC"
+
+priv fn put(mut b: std.bytes.Bytes, n: u64) {
+    let v = n
+    while v >= 128 { b.push_byte((v & 127).to_u8() | 128); v = v >> 7 }
+    b.push_byte(v.to_u8())
+}
+
+priv fn put_text(mut b: std.bytes.Bytes, s: str) { put(mut b, s.len()); b.push_str(s) }
+
+priv fn hundredths(ms: u32) -> u64 { (ms.to_u64() + 5) / 10 }
+
+pub fn Sync.to_bytes(s: Sync) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(s.words.len() * 6 + 1024)
+    b.push_str(MAGIC)
+    b.push_byte(FILE_VERSION)
+    put_text(mut b, s.book)
+    put_text(mut b, s.maker)
+    put(mut b, s.tracks.len())
+    for t in s.tracks { put_text(mut b, t.name); put(mut b, t.duration.to_u64()); put(mut b, t.heard.to_u64()); put(mut b, t.in_book.to_u64()); put(mut b, t.agreed.to_u64()) }
+    put(mut b, s.sections.len())
+    let i: u64 = 0
+    for n in 0..s.sections.len() {
+        put_text(mut b, s.sections[n].path)
+        put(mut b, s.sections[n].length.to_u64())
+        b.push_u32_le(s.sections[n].check)
+        put(mut b, s.sections[n].sentences.len())
+        let last: u32 = 0
+        for k in s.sections[n].sentences { put(mut b, (k.0 - last).to_u64()); put(mut b, (k.1 - k.0).to_u64()); last = k.1 }
+        // A run is a stretch of words in the same file.
+        let end = i
+        let runs: u64 = 0
+        while end < s.words.len() && s.words[end].section.to_u64() == n {
+            if end == i || s.words[end].track != s.words[end - 1].track { runs += 1 }
+            end += 1
+        }
+        put(mut b, runs)
+        last = 0
+        while i < end {
+            let to = i + 1
+            while to < end && s.words[to].track == s.words[i].track { to += 1 }
+            put(mut b, s.words[i].track.to_u64())
+            put(mut b, to - i)
+            let time = hundredths(s.words[i].from)
+            put(mut b, time)
+            for k in i..to {
+                let w = s.words[k]
+                put(mut b, (w.start - last).to_u64())
+                put(mut b, (w.end - w.start).to_u64())
+                let from = hundredths(w.from)
+                put(mut b, if from >= time { (from - time) * 2 } else { (time - from) * 2 - 1 })
+                put(mut b, hundredths(std.num.max(w.to, w.from)) - from)
+                b.push_byte(w.confidence.to_u8())
+                last = w.end
+                time = from
+            }
+            i = to
+        }
+    }
+    let check = std.hash.crc32(b.view_of())
+    b.push_u32_le(check)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+@derive(Copy)
+priv struct Reader { at: u64 }
+
+priv fn Reader.byte(mut r: Reader, b: [u8]) -> u8 fails { SyncError } {
+    if r.at >= b.len() { fail SyncError.Malformed { reason: "it ends too soon" } }
+    r.at += 1
+    b[r.at - 1]
+}
+
+priv fn Reader.number(mut r: Reader, b: [u8]) -> u64 fails { SyncError } {
+    let v: u64 = 0
+    for i in 0u64..5 {
+        let c = r.byte(b)?.to_u64()
+        v = v | (c & 127) << (i * 7)
+        if c < 128 {
+            if v > 0xffff_ffff { break }
+            return v
+        }
+    }
+    fail SyncError.Malformed { reason: "a number is too large" }
+}
+
+/// A count of things that take at least `size` bytes each, so that a bad one can't ask for much memory.
+priv fn Reader.count(mut r: Reader, b: [u8], size: u64) -> u64 fails { SyncError } {
+    let n = r.number(b)?
+    if n * size > b.len() - r.at { fail SyncError.Malformed { reason: "a count is too large" } }
+    n
+}
+
+priv fn Reader.text(mut r: Reader, b: [u8]) -> str fails { SyncError } {
+    let n = r.count(b, 1)?
+    r.at += n
+    std.text.from_utf8_slice(b[r.at - n..r.at]) catch { _ => fail SyncError.Malformed { reason: "a name is not text" } }
+}
+
+priv fn Reader.check(mut r: Reader, b: [u8]) -> u32 fails { SyncError } {
+    let v: u32 = 0
+    for i in 0u32..4 { v = v | r.byte(b)?.to_u32() << (i * 8) }
+    v
+}
+
+priv fn small(n: u64) -> u32 fails { SyncError } {
+    if n > 0x7fff_ffff { fail SyncError.Malformed { reason: "a place is out of range" } }
+    n.to_u32()
+}
+
+pub fn Sync.from_bytes(file: [u8]) -> Sync fails { SyncError } {
+    if file.len() < 9 || !std.bytes.starts_with(file, MAGIC) { fail SyncError.Malformed { reason: "not a sync file" } }
+    if file[4] > FILE_VERSION { fail SyncError.Newer }
+    let b = file[0..file.len() - 4]
+    let end = Reader { at: file.len() - 4 }
+    if end.check(file)? != std.hash.crc32(b) { fail SyncError.Malformed { reason: "it is damaged" } }
+    let r = Reader { at: 5 }
+    let s = Sync { book: r.text(b)?, maker: r.text(b)?, tracks: [], sections: [], words: [], order: [] }
+    for _ in 0..r.count(b, 5)? { s.tracks.push(TrackInfo { name: r.text(b)?, duration: r.number(b)?.to_u32(), heard: r.number(b)?.to_u32(), in_book: r.number(b)?.to_u32(), agreed: r.number(b)?.to_u32() }) }
+    for n in 0..r.count(b, 8)? {
+        let info = SectionInfo { path: r.text(b)?, length: r.number(b)?.to_u32(), check: r.check(b)?, sentences: [] }
+        let last: u64 = 0
+        for _ in 0..r.count(b, 2)? {
+            let from = last + r.number(b)?
+            last = from + r.number(b)?
+            info.sentences.push((small(from)?, small(last)?))
+        }
+        last = 0
+        for _ in 0..r.count(b, 3)? {
+            let track = small(r.number(b)?)?
+            if track.to_u64() >= s.tracks.len() { fail SyncError.Malformed { reason: "a file of the recording is missing" } }
+            let words = r.count(b, 5)?
+            let time = r.number(b)?
+            for _ in 0..words {
+                let start = last + r.number(b)?
+                last = start + r.number(b)?
+                let step = r.number(b)?
+                if step & 1 == 1 {
+                    if (step + 1) / 2 > time { fail SyncError.Malformed { reason: "a time is below zero" } }
+                    time -= (step + 1) / 2
+                } else { time += step / 2 }
+                let long = r.number(b)?
+                let confidence = r.byte(b)?.to_u32()
+                s.words.push(Timed { section: n.to_u32(), start: small(start)?, end: small(last)?, track, from: small(time * 10)?, to: small((time + long) * 10)?, confidence })
+            }
+        }
+        if last > info.length.to_u64() { fail SyncError.Malformed { reason: "a word is outside its section" } }
+        s.sections.push(info)
+    }
+    s.order = in_recording_order(s.words)
+    s
+}

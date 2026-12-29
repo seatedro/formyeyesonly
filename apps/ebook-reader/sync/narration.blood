@@ -1,0 +1,46 @@
+/// Books that bring their own narration need no speech recognition: the EPUB says when each piece is read.
+namespace sync
+
+priv const A_DAY: u32 = 86_400_000
+
+/// Reads the narration in a book, or .None if it has none. The files of the recording are named by their
+/// paths in the book, and `word` answers give the piece the book times, which is often a whole sentence.
+pub fn narration_of(mut b: book.Book) -> Option<Sync> fails { book.BookError } {
+    let clips = b.narration()?
+    if clips.len() == 0 { return .None }
+    let sections: Vec<Section> = []
+    let tracks: Vec<TrackInfo> = []
+    let words: Vec<Timed> = []
+    let track_of: Map<str, u32> = Map.new()
+    let next: u64 = 0
+    for i in 0..b.info.sections.len() {
+        let ch = b.chapter(i)?
+        while next < clips.len() && clips[next].section.to_u64() == i {
+            let c = clips[next]
+            next += 1
+            let (start, end) = if c.fragment == "" { (0u32, ch.text.len().to_u32()) } else { ch.element(c.fragment) ?? continue }
+            if end <= start { continue }
+            let track = track_of.lookup_str(c.audio) ?? tracks.len().to_u32()
+            if track.to_u64() == tracks.len() {
+                tracks.push(TrackInfo { name: c.audio.clone(), duration: 0 })
+                track_of.insert(c.audio.clone(), track)
+            }
+            // A clip without an end lasts to the end of its file, which only the app can know.
+            let open = c.to == std.u32.MAX
+            let to = if open { c.from + A_DAY } else { c.to }
+            tracks[track.to_u64()].duration = std.num.max(tracks[track.to_u64()].duration, if open { c.from } else { to })
+            words.push(Timed { section: i.to_u32(), start, end, track, from: c.from, to, confidence: 100 })
+        }
+        sections.push(Section { path: ch.path.clone(), breaks: [k.start for k in ch.blocks], text: ch.text })
+    }
+    // Pieces may lie inside each other, such as a word in a sentence. The smaller ones say more.
+    words.sort_by { (a: Timed, b: Timed) -> Ordering => match (a.section.to_u64() << 32 | a.start.to_u64()).cmp(b.section.to_u64() << 32 | b.start.to_u64()) { .Equal => a.end.cmp(b.end), other => other } }
+    let kept: Vec<Timed> = []
+    for w in words {
+        while kept.len() > 0 && kept[kept.len() - 1].section == w.section && kept[kept.len() - 1].end >= w.end && kept[kept.len() - 1].start < w.start { let _ = kept.try_pop() }
+        if kept.len() > 0 && kept[kept.len() - 1].section == w.section && kept[kept.len() - 1].end > w.start { continue }
+        kept.push(w)
+    }
+    if kept.len() == 0 { return .None }
+    .Some(Sync.new(b.info.identity.hash, "narration in the book", move tracks, sections, move kept))
+}

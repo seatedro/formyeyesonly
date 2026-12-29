@@ -82,6 +82,8 @@ pub struct Chapter {
     pub cells: Vec<Cell>
     pub notes: Vec<Note>
     priv anchors: Names
+    /// Where the elements with these ids end.
+    priv ends: Names
 }
 
 /// What an element passes down to what is inside it.
@@ -489,6 +491,7 @@ priv fn Builder.walk(mut b: Builder, mut book: Book, d: Dom, id: u32, outside: I
             b.ch.blocks[n - 1].plain.after = b.ch.blocks[n - 1].plain.after.larger(at.plain.block.after)
         }
     }
+    if d.attr(id, "id") is .Some(v) { b.ch.ends.add(v.to_owned(), b.ch.text.len().to_u32()) }
     if note {
         let end = b.ch.text.len().to_u32()
         if end > start { b.ch.notes.push(Note { id: d.attr_or(id, "id"), start, end }) }
@@ -550,7 +553,7 @@ pub fn Book.chapter(mut b: Book, section: u64) -> Chapter fails { BookError } {
     let path = b.info.sections[section].path.clone()
     let ch = Chapter {
         section: section.to_u32(), path: path.clone(), title: "", language: "", text: "", blocks: [], spans: [], styles: [], links: []
-        pictures: [], tables: [], cells: [], notes: [], anchors: Names.new()
+        pictures: [], tables: [], cells: [], notes: [], anchors: Names.new(), ends: Names.new()
     }
     if b.info.metadata.languages.len() > 0 { ch.language = b.info.metadata.languages[0].clone() }
     let plain_sheet = Sheet.new()
@@ -593,6 +596,7 @@ pub fn Book.chapter(mut b: Book, section: u64) -> Chapter fails { BookError } {
     builder.close_block()
     let Builder { ch: done, .. } = move builder
     done.anchors.seal()
+    done.ends.seal()
     done
 }
 
@@ -600,6 +604,15 @@ pub fn Book.chapter(mut b: Book, section: u64) -> Chapter fails { BookError } {
 pub fn Chapter.anchor(ch: Chapter, fragment: str) -> Option<u32> {
     if fragment == "" { return .Some(0) }
     .Some(std.num.min(ch.anchors.find(fragment)?, ch.text.len().to_u32()))
+}
+
+/// The text of the element with this id, from its start to its end.
+pub fn Chapter.element(ch: Chapter, id: str) -> Option<(u32, u32)> {
+    let end = ch.ends.find(id)?
+    let start = std.num.min(ch.anchor(id)?, end)
+    // A space before the element was still pending when it began.
+    while start < end && std.bytes.is_space(ch.text.byte(start.to_u64())) { start += 1 }
+    .Some((start, end))
 }
 
 /// The text a note link leads to, from its start to its end.
