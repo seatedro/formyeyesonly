@@ -1,0 +1,202 @@
+/// Drives the app with keys and the pointer, without a window. The photos are files the engine can't read,
+/// so nothing here depends on the samples.
+namespace raweditor.tests
+
+/// Six photos in a folder of their own, open in the grid.
+priv fn opened(root: str) -> quark.app.UiTestHarness<raweditor.Editor, raweditor.Msg> needs { raweditor.Engine, std.sys.Fs } fails { std.sys.IoError } {
+    let photos = std.path.join(root, "photos")
+    std.sys.Fs.make_dir_all(photos)?
+    for n in 1u64..=6 { std.sys.Fs.write_atomic(std.path.join(photos, "p$n.NEF"), std.bytes.of_str("not a photo $n"))? }
+    let app = raweditor.Editor.new(photos)
+    app.start(std.path.join(root, "support"), std.path.join(root, "cache"))
+    let h = quark.app.UiTestHarness.new<raweditor.Editor, raweditor.Msg>(move app, raweditor.theme(), 1280.0, 820.0)
+    work(mut h)
+    // The engine hasn't said what the camera recorded, so this stands in for it.
+    for i in 0u32..6 { h.adapter.app.lib.set_shot(i, rawcore.Shot { width: 6000, height: 4000, temperature: 5000.0, tint: 10.0 }) }
+    h
+}
+
+priv fn work(mut h: quark.app.UiTestHarness<raweditor.Editor, raweditor.Msg>) needs { raweditor.Engine, std.sys.Fs } {
+    while !h.adapter.work(mut h.scene, { mut app => raweditor.do_work(mut app) }) {}
+    h.settle()
+}
+
+/// The app as it is on its next launch.
+priv fn reopened(support: str) -> raweditor.Editor {
+    let app = raweditor.Editor.new("")
+    app.started = true
+    app.support = support.clone()
+    app
+}
+
+priv fn press(mut h: quark.app.UiTestHarness<raweditor.Editor, raweditor.Msg>, letter: str, mods: ui.Mods) { h.input(.Key { key: .Char { ch: letter.byte(0).to_u32() }, mods }) }
+
+priv fn edits(h: quark.app.UiTestHarness<raweditor.Editor, raweditor.Msg>, i: u64) -> rawcore.Edits { h.adapter.app.lib.photos[i].state.edits }
+
+priv fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.02 }
+
+const PLAIN: ui.Mods = ui.Mods {}
+const CMD: ui.Mods = ui.Mods { cmd: true }
+const SHIFT: ui.Mods = ui.Mods { shift: true }
+
+test "a key and the mouse change every selected photo, and one undo takes it back" {
+    provide { std.sys.Host, raweditor.Engine } {
+        let dir = std.r#test.TempDir.with_prefix("raweditor")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let h = opened(dir.path())?
+        h.input(.Key { key: .Right, mods: SHIFT })
+        h.input(.Key { key: .Right, mods: SHIFT })
+        press(mut h, "e", PLAIN)
+        h.input(.Move { x: 400.0, y: 300.0 })
+        h.input(.Move { x: 500.0, y: 300.0 })
+        assert near(edits(h, 0).exposure, 1.0) && near(edits(h, 2).exposure, 1.0) && edits(h, 3).exposure == 0.0
+        h.input(.Down { x: 500.0, y: 300.0 })
+        h.input(.Up { x: 500.0, y: 300.0 })
+        assert h.adapter.app.drag is .None && h.adapter.app.lib.selected_count() == 3
+        h.input(.Move { x: 700.0, y: 300.0 })
+        assert near(edits(h, 0).exposure, 1.0)
+        press(mut h, "z", CMD)
+        assert edits(h, 0).exposure == 0.0 && edits(h, 2).exposure == 0.0
+
+        press(mut h, "t", PLAIN)
+        work(mut h)
+        h.input(.Move { x: 400.0, y: 300.0 })
+        h.input(.Move { x: 420.0, y: 260.0 })
+        assert near(edits(h, 1).temperature, 5200.0) && near(edits(h, 1).tint, 20.0)
+        h.input(.Key { key: .Escape })
+        assert edits(h, 1) == rawcore.no_edits() && !h.adapter.app.lib.is_holding()
+    }
+}
+
+test "a slider follows the pointer in one step, and a double click puts it back" {
+    provide { std.sys.Host, raweditor.Engine } {
+        let dir = std.r#test.TempDir.with_prefix("raweditor")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let h = opened(dir.path())?
+        h.input(.Key { key: .Tab })
+        assert h.adapter.app.page is .Photo
+        let .Some(r) = h.bounds("slider.Contrast") else { assert false; return }
+        let y = r.y + r.h * 0.5
+        h.input(.Down { x: r.x + r.w * 0.5, y })
+        h.input(.Move { x: r.x + r.w * 0.7, y })
+        h.input(.Move { x: r.x + r.w * 2.0, y: y + 200.0 })
+        assert edits(h, 0).contrast == 100.0
+        h.input(.Up { x: r.x + r.w * 2.0, y })
+        assert !h.adapter.app.lib.is_holding()
+        press(mut h, "z", CMD)
+        assert edits(h, 0).contrast == 0.0 && !h.adapter.app.lib.can_undo()
+        press(mut h, "z", ui.Mods { cmd: true, shift: true })
+        assert edits(h, 0).contrast == 100.0
+        h.act(.Point("slider.Contrast", quark.ui.PointerEvent { kind: .Down { button: .Left, clicks: 2 }, x: 5.0, y: 5.0, width: r.w, height: r.h, mods: PLAIN }))
+        assert edits(h, 0).contrast == 0.0
+    }
+}
+
+test "changes are saved beside the photo, which stays as it was" {
+    provide { std.sys.Host, raweditor.Engine } {
+        let dir = std.r#test.TempDir.with_prefix("raweditor")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let h = opened(dir.path())?
+        press(mut h, "4", PLAIN)
+        press(mut h, "x", PLAIN)
+        work(mut h)
+        let photo = std.path.join(dir.path(), "photos/p1.NEF")
+        assert std.sys.Fs.read_text(photo)? == "not a photo 1"
+        let state = rawcore.load_sidecar(rawcore.sidecar_path(photo))?
+        assert state.rating == 4 && state.rejected == 1
+        assert !(std.sys.Fs.exists(rawcore.sidecar_path(std.path.join(dir.path(), "photos/p2.NEF")))?)
+        let again = quark.app.UiTestHarness.new<raweditor.Editor, raweditor.Msg>(reopened(h.adapter.app.support), raweditor.theme(), 1280.0, 820.0)
+        work(mut again)
+        assert again.adapter.app.lib.photos.len() == 6 && again.adapter.app.lib.photos[0].state.rating == 4
+    }
+}
+
+test "clicks select like Finder, and a double click opens" {
+    provide { std.sys.Host, raweditor.Engine } {
+        let dir = std.r#test.TempDir.with_prefix("raweditor")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let h = opened(dir.path())?
+        let t = raweditor.grid_of(h.adapter.app)
+        for click in [(1u64, PLAIN, 1u32), (3, SHIFT, 1), (0, CMD, 1)] {
+            let (x, y) = t.place(click.0)
+            h.act(.Point("stage", quark.ui.PointerEvent { kind: .Down { button: .Left, clicks: click.2 }, x: x + 9.0, y: y + 9.0, width: 1280.0, height: 740.0, mods: click.1 }))
+        }
+        assert h.adapter.app.lib.selected_count() == 4
+        let (x, y) = t.place(4)
+        h.act(.Point("stage", quark.ui.PointerEvent { kind: .Down { button: .Left, clicks: 2 }, x: x + 9.0, y: y + 9.0, width: 1280.0, height: 740.0, mods: PLAIN }))
+        assert h.adapter.app.page is .Photo && h.adapter.app.lib.open == .Some(4)
+        h.input(.Key { key: .Right })
+        h.input(.Key { key: .Right })
+        assert h.adapter.app.lib.open == .Some(5)
+        press(mut h, "g", PLAIN)
+        assert h.adapter.app.page is .Grid
+    }
+}
+
+test "leaving a crop with Escape puts the old one back" {
+    provide { std.sys.Host, raweditor.Engine } {
+        let dir = std.r#test.TempDir.with_prefix("raweditor")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let h = opened(dir.path())?
+        press(mut h, "r", PLAIN)
+        assert h.adapter.app.cropping is .Some(_) && h.adapter.app.page is .Photo
+        assert h.click_node("shape.1")
+        assert near(edits(h, 0).crop_width * 6000.0, edits(h, 0).crop_height * 4000.0)
+        h.input(.Key { key: .Escape })
+        assert h.adapter.app.cropping is .None && edits(h, 0) == rawcore.no_edits()
+        press(mut h, "r", PLAIN)
+        assert h.click_node("shape.5")
+        h.input(.Key { key: .Enter })
+        assert h.adapter.app.cropping is .None && edits(h, 0).crop_height < 0.9
+        assert !h.adapter.app.before
+    }
+}
+
+test "a preset is named without setting off other keys, and goes on every selected photo" {
+    provide { std.sys.Host, raweditor.Engine } {
+        let dir = std.r#test.TempDir.with_prefix("raweditor")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let h = opened(dir.path())?
+        h.adapter.app.lib.set_edits(rawcore.Edits { saturation: -100.0, crop_width: 0.5, crop_height: 0.5, ..rawcore.no_edits() })
+        press(mut h, "p", CMD)
+        assert h.click_node("preset.new")
+        press(mut h, "x", PLAIN)
+        h.input(.Commit { text: "Grey" })
+        h.input(.Key { key: .Enter })
+        work(mut h)
+        assert h.adapter.app.presets.len() == 1 && h.adapter.app.presets[0].name == "xGrey"
+        assert h.adapter.app.lib.photos[0].state.rejected == 0
+        press(mut h, "a", CMD)
+        press(mut h, "p", CMD)
+        assert h.click_node("preset.0")
+        work(mut h)
+        assert edits(h, 5).saturation == -100.0 && edits(h, 5).crop_width == 1.0
+        h.input(.Key { key: .Escape })
+        assert h.adapter.app.sheet is .None
+    }
+}
+
+test "the filter leaves out photos with fewer stars" {
+    provide { std.sys.Host, raweditor.Engine } {
+        let dir = std.r#test.TempDir.with_prefix("raweditor")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let h = opened(dir.path())?
+        h.input(.Key { key: .Right })
+        press(mut h, "3", PLAIN)
+        assert h.click_node("filter.2")
+        assert h.adapter.app.lib.shown.len() == 1 && h.adapter.app.lib.shown[0] == 1
+        assert h.click_node("filter.5")
+        assert h.adapter.app.lib.shown.is_empty() && h.click_node("clear")
+        assert h.adapter.app.lib.shown.len() == 6
+    }
+}
+
+test "sliders reach both ends and rest where they started" {
+    for f in raweditor.SLIDERS {
+        let r = rawcore.field_range(f)
+        assert near(raweditor.value_at(f, 0.0), r.least) && near(raweditor.value_at(f, 1.0), r.most)
+        if !(f is .Temperature) { assert raweditor.value_at(f, raweditor.place_of(f, 0.0)) == 0.0 }
+    }
+    assert raweditor.shown_value(.Exposure, -0.05) == "−0.05" && raweditor.shown_value(.Exposure, 1.5) == "+1.50"
+    assert raweditor.shown_value(.Contrast, -0.2) == "0" && raweditor.shown_value(.Temperature, 5406.4) == "5406 K"
+}

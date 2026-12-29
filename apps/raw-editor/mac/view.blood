@@ -1,0 +1,512 @@
+/// How the app looks. Greys without a hue, so that nothing beside a photo changes how its colours seem.
+namespace raweditor
+
+pub const THUMB: f32 = 6.0
+pub const CURVE_PAD: f32 = 8.0
+const INNER: f32 = 248.0
+
+priv const LINE: quark.Color = quark.Color { r: 46, g: 46, b: 46, a: 255 }
+priv const RAISED: quark.Color = quark.Color { r: 48, g: 48, b: 48, a: 255 }
+priv const TRACK: quark.Color = quark.Color { r: 66, g: 66, b: 66, a: 255 }
+priv const FAINT: quark.Color = quark.Color { r: 112, g: 112, b: 112, a: 255 }
+
+pub fn theme() -> quark.ui.Theme {
+    quark.ui.Theme {
+        ui_font_size: 12.0
+        colors: quark.ui.ThemeColors {
+            background: quark.Color.rgb(0x161616), surface: quark.Color.rgb(0x1f1f1f), border: LINE
+            text: quark.Color.rgb(0xd2d2d2), text_muted: quark.Color.rgb(0x929292), text_strong: quark.Color.rgb(0xffffff)
+            accent: quark.Color.rgb(0xe0e0e0), accent_strong: quark.Color.rgb(0xffffff)
+        }
+        ..quark.ui.Theme.default_dark()
+    }
+}
+
+priv fn row() -> quark.ui.Div<Msg> { quark.ui.div<Msg>().flex_row().items_center() }
+priv fn column() -> quark.ui.Div<Msg> { quark.ui.div<Msg>().flex_col() }
+
+/// `v` with a fixed number of decimals, and a plus sign when it is wanted.
+pub fn fixed(v: f32, decimals: u32, signed: bool) -> str {
+    let unit: i64 = match decimals { 0 => 1, 1 => 10, _ => 100 }
+    let n = std.f32.round(std.f32.abs(v) * unit.to_f32()).to_i64()
+    let sign = if n == 0 { "" } else if v < 0.0 { "−" } else if signed { "+" } else { "" }
+    if decimals == 0 { return "$sign$n" }
+    let rest = n % unit
+    let zero = if decimals == 2 && rest < 10 { "0" } else { "" }
+    "$sign${n / unit}.$zero$rest"
+}
+
+pub fn shown_value(f: rawcore.Field, v: f32) -> str {
+    match f {
+        .Exposure => fixed(v, 2, true)
+        .Temperature => "${fixed(v, 0, false)} K"
+        .Angle => "${fixed(v, 1, true)}°"
+        _ => fixed(v, 0, true)
+    }
+}
+
+/// A button with words on it. `on` marks a choice that is made.
+priv fn button(id: str, label: str, move command: Command, on: bool, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let c = cx.theme.colors
+    row().id(id.clone()).justify_center().h(26.0).px(10.0).rounded(5.0)
+        .bg(if on { quark.Color.rgb(0x4a4a4a) } else { RAISED }).text_color(if on { c.text_strong } else { c.text })
+        .hover { s => s.bg(quark.Color.rgb(0x555555)).text_color(quark.Color.rgb(0xffffff)) }
+        .semantic_role(.Button).accessibility_label(label.clone()).selected(on)
+        .on_click(.Do(move command)).child(quark.ui.text(label.clone()))
+}
+
+/// The one button a sheet is for.
+priv fn main_button(id: str, label: str, move command: Command) -> quark.ui.Div<Msg> {
+    row().id(id.clone()).justify_center().h(28.0).px(14.0).rounded(5.0)
+        .bg(quark.Color.rgb(0xe4e4e4)).text_color(quark.Color.rgb(0x111111)).hover { s => s.bg(quark.Color.rgb(0xffffff)) }
+        .semantic_role(.Button).accessibility_label(label.clone()).on_click(.Do(move command))
+        .child(quark.ui.text(label.clone()).medium())
+}
+
+priv fn icon(id: str, name: str, label: str, move command: Command, on: bool, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let c = cx.theme.colors
+    row().id(id.clone()).justify_center().w(28.0).h(26.0).rounded(5.0)
+        .text_color(if on { c.text_strong } else { c.text_muted })
+        .hover { s => s.bg(RAISED).text_color(quark.Color.rgb(0xffffff)) }
+        .semantic_role(.Button).accessibility_label(label.clone()).selected(on)
+        .on_click(.Do(move command)).child(quark.ui.symbol(name.clone(), 13.0))
+}
+
+/// Five stars to click. `many` picks between rating and filtering.
+priv fn stars(id: str, count: u32, filter: bool, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let c = cx.theme.colors
+    let all = row().id(id.clone())
+    for n in 1u32..=5 {
+        let lit = n <= count
+        all = all.child(row().key("$n").test_id("$id.$n").justify_center().w(18.0).h(26.0)
+            .text_color(if lit { c.text_strong } else { FAINT }).hover { s => s.text_color(quark.Color.rgb(0xffffff)) }
+            .semantic_role(.Button).accessibility_label(if filter { "At least ${count_of(n.to_u64(), "star")}" } else { count_of(n.to_u64(), "star") })
+            .on_click(.Do(if filter { .FilterStars(n) } else { .Rate(n) }))
+            .child(quark.ui.symbol(if lit { "star.fill" } else { "star" }, 10.5)))
+    }
+    all
+}
+
+pub fn page_of(app: Editor, cx: quark.app.ViewContext) -> quark.ui.AnyElement<Msg> {
+    let (width, height) = cx.size()
+    let c = cx.theme.colors
+    let root = quark.ui.div<Msg>().stack().w(width).h(height).bg(c.background).text_color(c.text)
+    if app.no_gpu { return root.child(centre("The RAW engine needs a Mac with Metal, and couldn't start.", .None, width, height, cx)).into_any() }
+    if app.lib.folder == "" { return with_layers(root.child(welcome(width, height, cx)), app, cx).into_any() }
+    let photo = app.page is .Photo
+    let (stage_w, stage_h) = stage_size(app)
+    let middle = quark.ui.div<Msg>().flex_row().h(stage_h).child(stage(app, stage_w, stage_h, cx))
+    if photo { middle = middle.child(panel(app, stage_h, cx)) }
+    let page = column().w(width).h(height).child(bar(app, width, cx)).child(move middle).child(foot(app, width, cx))
+    with_layers(root.child(move page), app, cx).into_any()
+}
+
+priv fn with_layers(move root: quark.ui.Div<Msg>, app: Editor, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let (width, height) = cx.size()
+    // Covers the window, so that a key drag goes on over the panel and a click anywhere ends it.
+    if app.drag is .Some(d) {
+        root = root.child(quark.ui.div<Msg>().on_pointer("drag").layer(.Floating).w(width).h(height))
+        root = root.child(meter(app, d, cx))
+    } else if app.notice != "" {
+        let words = app.notice.clone()
+        let w = std.num.min(60.0 + words.len().to_f32() * 6.6, 460.0)
+        root = root.child(quark.ui.div<Msg>().at(std.f32.round((width - w) * 0.5), height - FOOT - 48.0).layer(.Floating).w(w).h(32.0)
+            .flex_row().items_center().justify_center().rounded(6.0).bg(quark.Color.rgb(0x333333)).text_color(cx.theme.colors.text_strong)
+            .test_id("notice").child(quark.ui.text(move words).fit(w - 24.0)))
+    }
+    if !(app.sheet is .None) { root = root.child(sheet(app, cx)) }
+    root
+}
+
+/// What a key drag is changing, at the bottom of the window.
+priv fn meter(app: Editor, d: KeyDrag, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let height = app.height
+    let c = cx.theme.colors
+    let photos = app.lib.targets(app.reach()).len()
+    let values = row().gap(18.0)
+    let fields: Vec<rawcore.Field> = [d.across]
+    if d.up is .Some(up) { fields.push(up) }
+    for f in fields {
+        let value = if app.lib.open is .Some(i) { rawcore.field_value(app.lib.photos[i.to_u64()].state.edits, f, app.lib.shot_of(i)) } else { 0.0 }
+        // Many photos each start somewhere else, so they show how far they moved.
+        let along = if d.up is .None { d.x + d.y } else if f == d.across { d.x } else { d.y }
+        let by = along * rawcore.field_range(f).per_point
+        let words = if photos > 1 { shown_value(f, by) } else { shown_value(f, value) }
+        values = values.child(row().key(name_of(f)).gap(8.0).child(quark.ui.text(name_of(f)).color(c.text_muted)).child(quark.ui.text(move words).size(14.0).medium().color(c.text_strong)))
+    }
+    if photos > 1 { values = values.child(quark.ui.text("on ${count_of(photos, "photo")}").color(c.text_muted)) }
+    let w: f32 = (if d.up is .Some(_) { 330.0 } else { 190.0 }) + (if photos > 1 { 100.0 } else { 0.0 })
+    let stage_w = stage_size(app).0
+    quark.ui.div<Msg>().at(std.f32.round((stage_w - w) * 0.5), height - FOOT - 60.0).layer(.Floating).w(w).h(44.0).test_id("meter")
+        .flex_row().items_center().justify_center().rounded(8.0).bg(quark.Color.rgba(38, 38, 38, 240)).border(1.0, quark.Color.rgb(0x505050)).child(move values)
+}
+
+// The bars.
+
+priv fn bar(app: Editor, width: f32, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let c = cx.theme.colors
+    let photo = app.page is .Photo
+    let folder = std.path.file_name(app.lib.folder) ?? app.lib.folder.clone()
+    let f = app.lib.filter
+    let left = row().gap(8.0)
+        .child(row().id("folder").h(26.0).px(8.0).gap(6.0).rounded(5.0).hover { s => s.bg(RAISED).text_color(quark.Color.rgb(0xffffff)) }
+            .semantic_role(.Button).accessibility_label("Open another folder").on_click(.Do(.OpenFolder))
+            .child(quark.ui.symbol("folder", 12.0)).child(quark.ui.text(move folder).fit(200.0)))
+    let pages = row().rounded(6.0).bg(quark.Color.rgb(0x262626)).p(2.0).gap(2.0)
+        .child(tab("grid", "Grid", .ShowGrid, !photo, cx)).child(tab("develop", "Develop", .ShowPhoto, photo, cx))
+    let right = row().gap(4.0)
+    if photo {
+        right = right.child(icon("undo", "arrow.uturn.backward", "Undo", .Undo, false, cx).opacity(if app.lib.can_undo() { 1.0 } else { 0.35 }))
+            .child(icon("redo", "arrow.uturn.forward", "Redo", .Redo, false, cx).opacity(if app.lib.can_redo() { 1.0 } else { 0.35 }))
+            .child(icon("before", "square.split.2x1", "Show the photo before its edits", .Before(!app.before), app.before, cx))
+            .child(icon("zoom", "plus.magnifyingglass", "Full size", .ToggleZoom, app.zoom is .Some(_), cx))
+    } else {
+        right = right.child(quark.ui.text("Show").color(c.text_muted)).child(stars("filter", f.stars, true, cx))
+            .child(quark.ui.div<Msg>().w(6.0))
+            .child(button("flag.all", "All", .FilterFlag(.All), f.flag is .All, cx))
+            .child(button("flag.kept", "Not rejected", .FilterFlag(.Unrejected), f.flag is .Unrejected, cx))
+            .child(button("flag.rejected", "Rejected", .FilterFlag(.Rejected), f.flag is .Rejected, cx))
+    }
+    right = right.child(quark.ui.div<Msg>().w(6.0)).child(icon("keys", "keyboard", "Keys", .Open(.Keys), false, cx))
+    right = right.child(row().id("export").h(26.0).px(10.0).gap(6.0).rounded(5.0).bg(RAISED).hover { s => s.bg(quark.Color.rgb(0x555555)).text_color(quark.Color.rgb(0xffffff)) }
+        .semantic_role(.Button).accessibility_label("Export").on_click(.Do(.Open(.Export)))
+        .child(quark.ui.symbol("square.and.arrow.up", 12.0)).child(quark.ui.text("Export")))
+    row().id("bar").w(width).h(BAR).px(12.0).gap(14.0).bg(c.surface).child(move left).child(move pages).child(quark.ui.spacer()).child(move right)
+}
+
+priv fn tab(id: str, label: str, move command: Command, on: bool, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let c = cx.theme.colors
+    row().id(id.clone()).justify_center().w(66.0).h(22.0).rounded(4.0).bg(if on { quark.Color.rgb(0x4a4a4a) } else { quark.Color.rgb(0x262626) })
+        .text_color(if on { c.text_strong } else { c.text_muted }).hover { s => s.text_color(quark.Color.rgb(0xffffff)) }
+        .semantic_role(.Button).accessibility_label(label.clone()).selected(on).on_click(.Do(move command)).child(quark.ui.text(label.clone()))
+}
+
+priv fn foot(app: Editor, width: f32, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let c = cx.theme.colors
+    let line = row().id("foot").w(width).h(FOOT).px(12.0).gap(6.0).bg(c.surface)
+    let chosen = app.lib.selected_count()
+    if app.page is .Photo {
+        if app.lib.open is .Some(i) {
+            let p = app.lib.photos[i.to_u64()]
+            let at: u64 = 0
+            for k in 0..app.lib.shown.len() { if app.lib.shown[k] <= i { at = k + 1 } }
+            line = line.child(quark.ui.text(p.name.clone()).medium()).child(quark.ui.text("$at of ${app.lib.shown.len()}").color(c.text_muted))
+                .child(quark.ui.div<Msg>().w(8.0)).child(stars("rate", p.state.rating, false, cx))
+                .child(icon("reject", if p.state.rejected != 0 { "xmark.circle.fill" } else { "xmark.circle" }, "Reject", .Reject, p.state.rejected != 0, cx))
+        }
+    } else {
+        let words = if chosen > 1 { "$chosen of ${count_of(app.lib.photos.len(), "photo")} selected" } else if app.lib.shown.len() < app.lib.photos.len() { "${app.lib.shown.len()} of ${count_of(app.lib.photos.len(), "photo")} shown" } else { count_of(app.lib.photos.len(), "photo") }
+        line = line.child(quark.ui.text(move words).color(c.text_muted))
+    }
+    line = line.child(quark.ui.spacer())
+    if app.exports.total > 0 && app.exports.done + app.exports.failed < app.exports.total {
+        line = line.child(quark.ui.text("Exporting ${app.exports.done + app.exports.failed + 1} of ${app.exports.total}").color(c.text_muted)).child(button("stop", "Stop", .StopExports, false, cx))
+    } else if app.exports.total > 0 { line = line.child(button("reveal", "Show exports in Finder", .Reveal, false, cx)) }
+    if app.lib.has_kept_apart() { line = line.child(quark.ui.text("This folder is locked, so its edits are kept in the app").color(c.text_muted)) }
+    line = line.child(quark.ui.div<Msg>().w(8.0))
+    if app.lib.open is .Some(_) {
+        line = line.child(button("copy", "Copy edits", .Open(.Copy), false, cx))
+            .child(button("paste", "Paste", .Paste, false, cx).opacity(if app.lib.copied is .Some(_) { 1.0 } else { 0.45 }))
+            .child(button("presets", "Presets", .Open(.Presets), false, cx)).child(button("reset", "Reset", .Reset, false, cx))
+    }
+    if app.page is .Grid {
+        line = line.child(icon("smaller", "minus", "Smaller tiles", .Tiles(app.tile / 1.25), false, cx)).child(icon("larger", "plus", "Larger tiles", .Tiles(app.tile * 1.25), false, cx))
+    }
+    line
+}
+
+// The stage.
+
+priv fn stage(app: Editor, w: f32, h: f32, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let ground = quark.Color.rgba(GROUND, GROUND, GROUND, 255)
+    let box = quark.ui.div<Msg>().on_pointer("stage").stack().w(w).h(h).overflow_hidden().bg(ground)
+    if app.lib.photos.is_empty() { return box.child(centre("There are no RAW photos in this folder.", .Some(button("other", "Open another folder", .OpenFolder, false, cx)), w, h, cx)) }
+    if app.lib.shown.is_empty() && app.page is .Grid { return box.child(centre("No photo here passes the filter.", .Some(button("clear", "Show all photos", .ClearFilter, false, cx)), w, h, cx)) }
+    box = box.child(quark.ui.surface(STAGE_SLOT, w, h))
+    if app.page is .Photo { photo_marks(move box, app, w, h) } else { grid_marks(move box, app, w, h, cx) }
+}
+
+priv fn centre(words: str, move action: Option<quark.ui.Div<Msg>>, w: f32, h: f32, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    column().w(w).h(h).items_center().justify_center().gap(14.0).child(quark.ui.text(words.clone()).size(14.0).color(cx.theme.colors.text_muted)).optional_child(move action)
+}
+
+priv fn welcome(w: f32, h: f32, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let c = cx.theme.colors
+    column().w(w).h(h).items_center().justify_center().gap(10.0)
+        .child(quark.ui.text("Open a folder of RAW photos").size(20.0).medium().color(c.text_strong).heading())
+        .child(quark.ui.text("Photos stay where they are. Edits are saved in small files beside them.").size(13.0).color(c.text_muted))
+        .child(quark.ui.div<Msg>().h(6.0)).child(main_button("open", "Open folder", .OpenFolder))
+        .child(quark.ui.text("or drop one on this window").color(FAINT))
+}
+
+priv fn trouble_of(app: Editor, i: u32) -> Option<str> {
+    let p = i.to_u64()
+    if app.ready[p] == FAILED { return .Some("Can't read this photo") }
+    if app.lib.photos[p].problem is .Some(e) { return .Some(if e is .Newer { "Edited in a newer version, so it can't be changed here" } else { "Its edits file is damaged, so it is left alone" }) }
+    .None
+}
+
+priv fn grid_marks(move box: quark.ui.Div<Msg>, app: Editor, w: f32, h: f32, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let c = cx.theme.colors
+    let t = grid_of(app)
+    let (first, end) = t.visible(app.scroll)
+    let many = app.lib.selected_count() > 1
+    for at in first..end {
+        let i = app.lib.shown[at]
+        let p = app.lib.photos[i.to_u64()]
+        let (x, top) = t.place(at)
+        let y = top - app.scroll
+        // Elements can't be placed above the stage, so a tile that is cut off starts at its edge.
+        let from = std.f32.max(y, 0.0)
+        let shown_h = y + t.tile_h - from
+        let trouble = trouble_of(app, i)
+        if shown_h > 0.0 {
+            if p.state.rejected != 0 {
+                box = box.child(quark.ui.div<Msg>().key("no.$i").at(x, from).w(t.tile_w).h(shown_h).bg(quark.Color.rgba(GROUND, GROUND, GROUND, 170)))
+            }
+            if trouble is .Some(words) {
+                box = box.child(row().key("bad.$i").at(x, from).w(t.tile_w).h(shown_h).justify_center().text_color(c.text_muted).child(quark.ui.text(words.clone()).fit(t.tile_w - 16.0)))
+            }
+            if p.selected {
+                let open = app.lib.open == .Some(i)
+                box = box.child(quark.ui.div<Msg>().key("on.$i").test_id("selected.$i").at(x, from).w(t.tile_w).h(shown_h).rounded(3.0).border(2.0, if open || !many { quark.Color.rgb(0xf2f2f2) } else { quark.Color.rgb(0x9a9a9a) }))
+            }
+        }
+        let below = y + t.tile_h
+        if below >= 0.0 {
+            let line = row().key("name.$i").at(x, below).w(t.tile_w).h(CAPTION).px(2.0).gap(3.0).text_color(if p.selected { c.text_strong } else { c.text_muted })
+            if p.state.rejected != 0 { line = line.child(quark.ui.symbol("xmark", 9.0)) }
+            line = line.child(quark.ui.text(p.name.clone()).size(11.0).fit(t.tile_w - 90.0)).child(quark.ui.spacer())
+            if p.state.edits != rawcore.no_edits() { line = line.child(quark.ui.symbol("slider.horizontal.3", 9.0)) }
+            for _ in 0..p.state.rating { line = line.child(quark.ui.symbol("star.fill", 8.0)) }
+            box = box.child(move line)
+        }
+    }
+    let length = t.length()
+    if length > h {
+        let bar_h = std.f32.max(h * h / length, 30.0)
+        box = box.child(quark.ui.div<Msg>().at(w - 7.0, 2.0 + app.scroll / (length - h) * (h - bar_h - 4.0)).w(4.0).h(bar_h).rounded(2.0).bg(quark.Color.rgba(255, 255, 255, 70)))
+    }
+    box
+}
+
+priv fn photo_marks(move box: quark.ui.Div<Msg>, app: Editor, w: f32, h: f32) -> quark.ui.Div<Msg> {
+    let .Some(i) = app.lib.open else { return box }
+    let f = photo_frame(app)
+    if app.cropping is .Some(_) {
+        box = box.child(quark.ui.div<Msg>().at(f.x - 1.0, f.y - 1.0).w(f.w + 2.0).h(f.h + 2.0).border(1.0, quark.Color.rgba(255, 255, 255, 220)))
+    }
+    if trouble_of(app, i) is .Some(words) { box = box.child(label_at(words, w, h - 40.0)) }
+    if app.before { box = box.child(label_at("Before", w, 12.0)) }
+    box
+}
+
+priv fn label_at(words: str, stage_w: f32, y: f32) -> quark.ui.Div<Msg> {
+    let w = 24.0 + words.len().to_f32() * 6.6
+    row().at(std.f32.round((stage_w - w) * 0.5), y).w(w).h(26.0).justify_center().rounded(5.0).bg(quark.Color.rgba(20, 20, 20, 215)).text_color(quark.Color.rgb(0xffffff)).child(quark.ui.text(words.clone()))
+}
+
+// The panel beside the open photo.
+
+priv fn panel(app: Editor, h: f32, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let c = cx.theme.colors
+    let side = quark.ui.div<Msg>().id("panel").w(PANEL).h(h).bg(c.surface).scroll_y()
+    let .Some(i) = app.lib.open else { return side }
+    let list = column().w(PANEL).px(16.0).py(14.0).gap(6.0).child(histogram(app))
+    list = list.child(quark.ui.div<Msg>().h(4.0))
+    if app.cropping is .Some(_) { return side.child(crop_controls(move list, app, i, cx)) }
+    for f in [rawcore.Field.Exposure, .Contrast, .Highlights, .Shadows] { list = list.child(slider_row(app, i, f, cx)) }
+    list = list.child(gap_line())
+    for f in [rawcore.Field.Temperature, .Tint, .Saturation] { list = list.child(slider_row(app, i, f, cx)) }
+    list = list.child(gap_line()).child(curve(app, i, cx)).child(gap_line())
+        .child(row().gap(6.0).child(button("crop", "Crop and straighten", .Crop, false, cx).flex_1())
+            .child(icon("left", "rotate.left", "Turn left", .Turn(false), false, cx)).child(icon("right", "rotate.right", "Turn right", .Turn(true), false, cx)))
+    side.child(move list)
+}
+
+priv fn gap_line() -> quark.ui.Div<Msg> { quark.ui.div<Msg>().py(6.0).child(quark.ui.div<Msg>().w(INNER).h(1.0).bg(LINE)) }
+
+priv fn key_of(f: rawcore.Field) -> str {
+    match f { .Exposure => "E", .Contrast => "C", .Highlights => "H", .Shadows => "S", .Temperature => "T", .Tint => "T", .Saturation => "V", .Angle => "" }
+}
+
+/// A name, a line with a thumb, and a number. The line is bright from the value's resting place to the thumb.
+priv fn slider_row(app: Editor, i: u32, f: rawcore.Field, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let c = cx.theme.colors
+    let shot = app.lib.shot_of(i)
+    let e = app.lib.photos[i.to_u64()].state.edits
+    let value = rawcore.field_value(e, f, shot)
+    let rest = rawcore.field_value(rawcore.no_edits(), f, shot)
+    let changed = std.f32.abs(value - rest) > 0.001
+    let track: f32 = INNER - 86.0 - 50.0
+    let run = track - 2.0 * THUMB
+    let at = THUMB + place_of(f, value) * run
+    let home = THUMB + place_of(f, rest) * run
+    let from = std.f32.min(at, home)
+    let tall: f32 = 26.0
+    let line = quark.ui.div<Msg>().on_pointer(slider_id(f)).stack().w(track).h(tall)
+        .child(quark.ui.div<Msg>().at(THUMB, tall * 0.5 - 1.0).w(run).h(2.0).rounded(1.0).bg(TRACK))
+        .child(quark.ui.div<Msg>().at(from, tall * 0.5 - 1.0).w(std.f32.abs(at - home)).h(2.0).bg(c.accent))
+        .child(quark.ui.div<Msg>().at(at - THUMB, tall * 0.5 - THUMB).w(THUMB * 2.0).h(THUMB * 2.0).rounded(THUMB).bg(if changed { c.text_strong } else { quark.Color.rgb(0xa8a8a8) }))
+    row().key(name_of(f)).w(INNER).h(tall)
+        .child(row().w(86.0).gap(5.0).child(quark.ui.text(name_of(f)).color(if changed { c.text } else { c.text_muted })).child(quark.ui.text(key_of(f)).size(9.0).color(FAINT)))
+        .child(move line)
+        .child(row().w(50.0).justify_end().child(quark.ui.text(shown_value(f, value)).size(11.0).color(if changed { c.text_strong } else { c.text_muted })))
+}
+
+priv fn histogram(app: Editor) -> quark.ui.Div<Msg> {
+    let h: f32 = 84.0
+    let picture = quark.ui.plot(INNER, h)
+    if app.histogram.len() == 260 {
+        let tints = [quark.Color.rgb(0x5c5c5c), quark.Color.rgb(0xd0605a), quark.Color.rgb(0x62a866), quark.Color.rgb(0x5b84cc)]
+        for channel in 0u64..4 {
+            let points: Vec<(f32, f32)> = []
+            for b in 0u64..65 { points.push((b.to_f32() / 64.0 * INNER, h - 1.0 - app.histogram[channel * 65 + b] * (h - 6.0))) }
+            picture = if channel == 0 { picture.fill(move points, tints[0]) } else { picture.line(move points, tints[channel], 1.2) }
+        }
+    }
+    quark.ui.div<Msg>().w(INNER).h(h).rounded(4.0).overflow_hidden().bg(quark.Color.rgb(0x181818)).child(move picture)
+}
+
+priv fn curve(app: Editor, i: u32, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let c = cx.theme.colors
+    let e = app.lib.photos[i.to_u64()].state.edits
+    let h: f32 = 168.0
+    let (rw, rh) = (INNER - CURVE_PAD * 2.0, h - CURVE_PAD * 2.0)
+    let drawing = quark.ui.plot(INNER, h)
+    for k in 0u64..5 {
+        let at = k.to_f32() / 4.0
+        drawing = drawing.line([(CURVE_PAD + at * rw, CURVE_PAD), (CURVE_PAD + at * rw, CURVE_PAD + rh)], quark.Color.rgb(0x2c2c2c), 1.0)
+            .line([(CURVE_PAD, CURVE_PAD + at * rh), (CURVE_PAD + rw, CURVE_PAD + at * rh)], quark.Color.rgb(0x2c2c2c), 1.0)
+    }
+    let table = rawcore.curve_table(e)
+    let points: Vec<(f32, f32)> = []
+    for k in 0u64..65 { points.push((CURVE_PAD + k.to_f32() / 64.0 * rw, CURVE_PAD + (1.0 - std.num.clamp(table[k], 0.0, 1.0)) * rh)) }
+    drawing = drawing.line(move points, if e.curve_count > 0 { c.text_strong } else { quark.Color.rgb(0x8a8a8a) }, 1.6)
+    let pad = quark.ui.div<Msg>().on_pointer("curve").stack().w(INNER).h(h).rounded(4.0).bg(quark.Color.rgb(0x181818)).child(move drawing)
+    for k in 0..e.curve_count.to_u64() {
+        let x = CURVE_PAD + e.curve_x[k] * rw
+        let y = CURVE_PAD + (1.0 - e.curve_y[k]) * rh
+        pad = pad.child(quark.ui.div<Msg>().key("point.$k").at(x - 4.0, y - 4.0).w(8.0).h(8.0).rounded(4.0).bg(c.text_strong))
+    }
+    let head = row().w(INNER).h(22.0).child(quark.ui.text("Contrast curve").color(c.text_muted)).child(quark.ui.spacer())
+    if e.curve_count > 0 { head = head.child(link("curve.reset", "Clear", .ResetCurve, cx)) }
+    column().gap(4.0).child(move head).child(move pad)
+}
+
+priv fn link(id: str, words: str, move command: Command, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    row().id(id.clone()).h(22.0).text_color(cx.theme.colors.text_muted).hover { s => s.text_color(quark.Color.rgb(0xffffff)) }
+        .semantic_role(.Button).accessibility_label(words.clone()).on_click(.Do(move command)).child(quark.ui.text(words.clone()))
+}
+
+priv fn crop_controls(move list: quark.ui.Div<Msg>, app: Editor, i: u32, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let c = cx.theme.colors
+    let e = app.lib.photos[i.to_u64()].state.edits
+    let shot = app.lib.shot_of(i)
+    let (cw, ch) = rawcore.cropped_size(e, shot)
+    let (tw, th) = rawcore.turned_size(e, shot)
+    let long = std.f32.max(cw, ch) / std.f32.min(cw, ch)
+    let own = std.f32.max(tw, th) / std.f32.min(tw, th)
+    // A new shape keeps lying or standing as the frame does now.
+    let standing = ch > cw
+    list = list.child(quark.ui.text("Crop and straighten").medium().color(c.text_strong)).child(slider_row(app, i, .Angle, cx)).child(gap_line())
+    let shapes = [("Original", own), ("1:1", 1.0f32), ("5:4", 1.25), ("4:3", 1.333333), ("3:2", 1.5), ("16:9", 1.777778)]
+    for r in 0u64..2 {
+        let line = row().key("shapes.$r").w(INNER).gap(6.0)
+        for k in r * 3..r * 3 + 3 {
+            let shape = shapes[k].1
+            let on = std.f32.abs(long - shape) < 0.004 && (k == 0 || std.f32.abs(shape - own) >= 0.004)
+            line = line.child(button("shape.$k", shapes[k].0, .Ratio(if standing { 1.0 / shape } else { shape }), on, cx).flex_1())
+        }
+        list = list.child(move line)
+    }
+    list = list.child(row().gap(6.0).child(button("flip", "Swap sides", .FlipRatio, false, cx).flex_1())
+        .child(icon("left", "rotate.left", "Turn left", .Turn(false), false, cx)).child(icon("right", "rotate.right", "Turn right", .Turn(true), false, cx)))
+    list.child(gap_line())
+        .child(quark.ui.text("Drag inside the frame to move the photo, or outside it to turn it. Scroll to crop closer.").color(c.text_muted).line_height(17.0))
+        .child(quark.ui.text("${fixed(cw, 0, false)} × ${fixed(ch, 0, false)} pixels").color(c.text_muted)).child(quark.ui.div<Msg>().h(4.0))
+        .child(row().gap(6.0).child(button("crop.reset", "Reset", .ResetCrop, false, cx)).child(quark.ui.spacer()).child(button("crop.cancel", "Cancel", .CropCancel, false, cx)).child(main_button("crop.done", "Done", .CropDone)))
+}
+
+// Sheets.
+
+priv fn sheet(app: Editor, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let (width, height) = cx.size()
+    let w: f32 = match app.sheet { .Keys => 560.0, _ => 380.0 }
+    let body = column().id("sheet").w(w).p(20.0).gap(12.0).rounded(10.0).bg(quark.Color.rgb(0x262626)).border(1.0, quark.Color.rgb(0x404040))
+    let filled = match app.sheet {
+        .Export => export_sheet(move body, app, cx)
+        .Copy => group_sheet(move body, app, "Copy edits", "Copy", .Copy, cx)
+        .Name => name_sheet(move body, app, cx)
+        .Presets => preset_sheet(move body, app, cx)
+        _ => key_sheet(move body, cx)
+    }
+    column().layer(.Modal).id("shade").w(width).h(height).items_center().justify_center().bg(quark.Color.rgba(0, 0, 0, 130)).child(move filled)
+}
+
+priv fn heading(words: str, cx: quark.app.ViewContext) -> quark.ui.TextElement { quark.ui.text(words.clone()).size(15.0).medium().color(cx.theme.colors.text_strong).heading() }
+
+priv fn close_row(move action: quark.ui.Div<Msg>, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    row().gap(8.0).child(quark.ui.spacer()).child(button("cancel", "Cancel", .Open(.None), false, cx).h(28.0)).child(move action)
+}
+
+priv fn export_sheet(move body: quark.ui.Div<Msg>, app: Editor, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let c = cx.theme.colors
+    let n = if app.page is .Photo { 1u64 } else { std.num.max(app.lib.selected_count(), 1) }
+    let sizes = row().gap(6.0)
+    for s in [("Full", 0u32), ("4096", 4096), ("2560", 2560), ("1600", 1600)] { sizes = sizes.child(button("size.${s.1}", s.0, .ExportSize(s.1), app.export_longest == s.1, cx).flex_1()) }
+    let grades = row().gap(6.0)
+    for q in [("Small file", 0.7f32), ("Good", 0.9), ("Best", 0.97)] { grades = grades.child(button("quality.${q.0}", q.0, .ExportQuality(q.1), app.export_quality == q.1, cx).flex_1()) }
+    body.child(heading("Export ${count_of(n, "photo")} as JPEG", cx))
+        .child(quark.ui.text("Longest side, in pixels").color(c.text_muted)).child(move sizes)
+        .child(quark.ui.text("Quality").color(c.text_muted)).child(move grades)
+        .child(quark.ui.text("Files that are already there are never replaced.").color(c.text_muted))
+        .child(close_row(main_button("export.go", "Choose folder", .Export), cx))
+}
+
+priv fn groups_of(app: Editor, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let list = column().gap(2.0)
+    for g in [("White balance", rawcore.GROUP_WHITE_BALANCE), ("Exposure", rawcore.GROUP_EXPOSURE), ("Contrast and curve", rawcore.GROUP_CONTRAST), ("Highlights and shadows", rawcore.GROUP_TONES), ("Saturation", rawcore.GROUP_SATURATION), ("Crop and straightening", rawcore.GROUP_CROP)] {
+        let on = app.groups & g.1 != 0
+        list = list.child(row().id("group.${g.1}").h(26.0).px(6.0).gap(8.0).rounded(5.0).text_color(if on { cx.theme.colors.text_strong } else { cx.theme.colors.text_muted })
+            .hover { s => s.bg(quark.Color.rgb(0x333333)) }.semantic_role(.Button).accessibility_label(g.0.clone()).selected(on).on_click(.Do(.ToggleGroup(g.1)))
+            .child(quark.ui.symbol(if on { "checkmark.square.fill" } else { "square" }, 13.0)).child(quark.ui.text(g.0.clone())))
+    }
+    list
+}
+
+priv fn group_sheet(move body: quark.ui.Div<Msg>, app: Editor, title: str, action: str, move command: Command, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    body.child(heading(title, cx)).child(groups_of(app, cx)).child(close_row(main_button("copy.go", action, move command), cx))
+}
+
+priv fn name_sheet(move body: quark.ui.Div<Msg>, app: Editor, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    body.child(heading("Save a preset", cx)).child(quark.ui.text_input("name", "Name", app.name.clone())).child(quark.ui.text("From the open photo, keep").color(cx.theme.colors.text_muted))
+        .child(groups_of(app, cx)).child(close_row(main_button("name.go", "Save", .SavePreset), cx))
+}
+
+priv fn preset_sheet(move body: quark.ui.Div<Msg>, app: Editor, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let c = cx.theme.colors
+    let list = column().id("preset.list").gap(2.0)
+    if app.presets.is_empty() { list = list.child(quark.ui.text("No presets yet. Edit a photo, then save its look here to use it on others.").color(c.text_muted).line_height(17.0)) } else { list = list.h(std.num.min(app.presets.len().to_f32() * 32.0, 320.0)).scroll_y() }
+    for k in 0..app.presets.len() {
+        list = list.child(row().key("$k").h(30.0).gap(4.0)
+            .child(row().id("preset.$k").flex_1().h(30.0).px(8.0).rounded(5.0).hover { s => s.bg(quark.Color.rgb(0x3a3a3a)) }.semantic_role(.Button).accessibility_label(app.presets[k].name.clone()).on_click(.Do(.ApplyPreset(k))).child(quark.ui.text(app.presets[k].name.clone()).fit(250.0)))
+            .child(icon("preset.$k.delete", "trash", "Delete ${app.presets[k].name}", .DeletePreset(k), false, cx)))
+    }
+    body.child(heading("Presets", cx)).child(move list)
+        .child(row().gap(8.0).child(button("preset.new", "Save this photo's look", .Open(.Name), false, cx).h(28.0)).child(quark.ui.spacer()).child(main_button("preset.done", "Done", .Open(.None))))
+}
+
+priv fn key_sheet(move body: quark.ui.Div<Msg>, cx: quark.app.ViewContext) -> quark.ui.Div<Msg> {
+    let c = cx.theme.colors
+    let keys = [
+        ("E  C  H  S  V", "Press, then move the mouse: exposure, contrast, highlights, shadows, saturation"), ("T", "Temperature sideways, tint up and down")
+        ("Click or Return", "Keep the change. Escape or a right click takes it back; Shift moves slowly"), ("1 to 5, 0", "Rate, or take the stars away")
+        ("X", "Reject"), ("Tab, G, D", "Switch between the grid and the photo"), ("Arrows", "Next and previous photo"), ("Hold Escape", "See the photo before its edits")
+        ("Hold Z", "Full size, under the pointer"), ("R", "Crop and straighten"), ("[  ]", "Turn left, turn right"), ("⌘C  ⌘V", "Copy and paste edits; ⇧⌘C chooses which")
+        ("⇧⌘V", "Use the edits of the photo before"), ("⌘Z  ⇧⌘Z", "Undo, redo"), ("⌘P  ⌘E  ⌘O", "Presets, export, open a folder"), ("⌘⌫", "Reset")
+    ]
+    let list = column().gap(5.0)
+    for k in 0..keys.len() { list = list.child(quark.ui.div<Msg>().flex_row().key("$k").child(quark.ui.div<Msg>().w(130.0).child(quark.ui.text(keys[k].0.clone()).color(c.text_strong))).child(quark.ui.div<Msg>().w(388.0).child(quark.ui.text(keys[k].1.clone()).color(c.text_muted)))) }
+    body.child(heading("Keys", cx)).child(quark.ui.text("In the grid, these change every selected photo.").color(c.text_muted)).child(move list).child(row().child(quark.ui.spacer()).child(main_button("keys.done", "Done", .Open(.None))))
+}

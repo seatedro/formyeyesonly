@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the Blood library for one Apple platform: build-core.sh macosx|iphonesimulator|iphoneos
-# Xcode runs it before compiling. The compiler version is pinned in core/package.blood.
+# Xcode runs it before compiling. The compiler version is pinned in the root workspace.blood.
 set -eu
 cd "$(dirname "$0")/../core"
 case "$1" in

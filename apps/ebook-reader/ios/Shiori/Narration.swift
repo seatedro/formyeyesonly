@@ -140,11 +140,7 @@ final class Narration: NSObject, AVAudioPlayerDelegate {
         times = value
         if !playing, let recording, following {
             let heard = value.spoken(track: recording.track, at: Int(elapsed * 1000)).passage
-            if let page = reader?.page {
-                if heard?.section != page.section || !page.range.contains(heard?.word.lowerBound ?? -1) {
-                    self.recording?.follow = false
-                }
-            } else if heard?.section != reader?.place.section || heard?.word.lowerBound != reader?.place.offset {
+            if heard?.section != reader?.place.section || heard?.word.lowerBound != reader?.place.offset {
                 self.recording?.follow = false
             }
         }

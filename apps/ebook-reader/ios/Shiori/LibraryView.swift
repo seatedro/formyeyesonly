@@ -4,6 +4,9 @@ import UniformTypeIdentifiers
 struct LibraryView: View {
     @Environment(Library.self) private var library
     @Environment(Bookshelves.self) private var shelves
+    @Environment(SettingsStore.self) private var settings
+    @Environment(\.scenePhase) private var phase
+    @State private var showingSync = false
     /// The shelf that is shown, or "" for every book.
     @AppStorage("shelf") private var chosen = ""
     @State private var naming: Naming?
@@ -66,7 +69,16 @@ struct LibraryView: View {
         .fileImporter(isPresented: $choosing, allowedContentTypes: Library.types, allowsMultipleSelection: true) { result in
             if case .success(let urls) = result { Task { await library.add(urls) } }
         }
-        .fullScreenCover(item: $reading) { ReaderView(item: $0) }
+        .fullScreenCover(item: $reading, onDismiss: { sync() }) { ReaderView(item: $0) }
+        .sheet(isPresented: $showingSync) { SyncSheet(controller: library.sync) { sync($0) } }
+        .task(id: phase) {
+            if phase == .active {
+                while !Task.isCancelled {
+                    sync()
+                    try? await Task.sleep(for: .seconds(45))
+                }
+            } else if phase == .inactive { sync() }
+        }
         .sheet(item: $picking) { ShelfPicker(id: $0.id) }
         .sheet(isPresented: $arranging) { ShelvesEditor() }
         .alert(naming?.title ?? "", isPresented: Binding { naming != nil } set: { if !$0 { naming = nil } }, presenting: naming) { naming in
@@ -86,12 +98,19 @@ struct LibraryView: View {
             }
         }
         .confirmationDialog("Remove this book?", isPresented: Binding { removing != nil } set: { if !$0 { removing = nil } }, titleVisibility: .visible, presenting: removing) { item in
-            Button("Remove Book", role: .destructive) {
-                library.remove(item)
-                shelves.forget(item.id)
-            }
-        } message: { Text("“\($0.title)”, your place and your highlights will be deleted from this iPhone.") }
+            RemovalActions(item: item) { sync() }
+        } message: { Text(removalMessage($0, sync: library.sync.enabled)) }
         .alert("Couldn’t Add Book", isPresented: Binding { library.problem != nil } set: { if !$0 { library.problem = nil } }) {} message: { Text(library.problem ?? "") }
+    }
+
+    private func sync(_ folder: URL? = nil) {
+        library.sync.run(folder: folder, defaults: ReaderSettings().json, canApply: {
+            reading == nil && !library.importing && !settings.pending
+        }, reload: {
+            library.reload()
+            shelves.reload()
+            settings.reload()
+        })
     }
 
     private var header: some View {
@@ -99,6 +118,11 @@ struct LibraryView: View {
             Text("Shiori").font(.system(.title2, design: .serif, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Spacer()
             if library.importing { ProgressView().padding(.trailing, 8) }
+            Button { showingSync = true } label: {
+                Image(systemName: library.sync.failed ? "exclamationmark.icloud" : "icloud")
+                    .font(.system(size: 18, weight: .medium)).frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Library sync")
             Button { choosing = true } label: {
                 Image(systemName: "plus").font(.system(size: 18, weight: .medium)).frame(width: 44, height: 44).background(.primary.opacity(0.06), in: .circle)
             }
@@ -116,6 +140,7 @@ struct LibraryView: View {
             Button("Add Books") { choosing = true }
                 .font(.body.weight(.semibold)).foregroundStyle(Color("Shelf")).padding(.horizontal, 28).frame(height: 50).background(Color.primary, in: .capsule)
                 .buttonStyle(Pressed()).padding(.top, 28)
+            Button("Library Sync") { showingSync = true }.padding(.top, 16)
         }
         .padding(40)
     }

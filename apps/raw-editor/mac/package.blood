@@ -1,0 +1,18 @@
+/// The RAW editor for Mac: Quark's interface over the shared core and engine.
+Package {
+    name: "raweditor"
+    entry: "raweditor.main"
+    caps: [.Env, .Fs, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Stdio]
+    deps: [
+        Dep { name: "quark" }
+        Dep { name: "quark.ui" }
+        Dep { name: "quark.app", allow_ffi: true }
+        Dep { name: "rawcore", caps: [.Fs], allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["editor_*"]
+        macos: Link { c_sources: ["bridge.m", "raw_engine.m", "photo_store.m"], c_flags: ["-fobjc-arc", "-std=gnu23"], libs: ["compression"], frameworks: ["AppKit", "Metal", "CoreImage", "CoreGraphics", "ImageIO", "Accelerate"] }
+    } }
+}

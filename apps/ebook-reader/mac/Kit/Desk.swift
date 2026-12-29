@@ -10,7 +10,7 @@ private var desk: Desk?
 private var answer = Data()
 
 final class Desk {
-    let store: Store
+    private(set) var store: Store
     let native = Native()
     let canvas = Canvas()
     let fonts = book_fonts_create()
@@ -25,6 +25,64 @@ final class Desk {
     var preferences: URL { store.root.appendingPathComponent("settings.json") }
     #if os(macOS)
     let network = NWPathMonitor()
+    lazy var sync = SyncController(root: store.root)
+    private var defaults = Data()
+    private var reloadPreferences = false
+    private var timer: Timer?
+
+    private func synchronize(_ folder: URL? = nil) {
+        guard !isolated else { return }
+        sync.run(folder: folder, defaults: defaults, canApply: {
+            self.reader == nil && self.imports == 0 && !self.frozen
+        }, reload: {
+            do {
+                self.store = try Store(root: self.store.root)
+                self.canvas.invalidate()
+                self.reloadPreferences = true
+            } catch { self.notice = error.localizedDescription }
+        }, finished: { notify?() })
+    }
+
+    private func syncOptions(book: String?) {
+        guard !isolated else { return }
+        let alert = NSAlert()
+        alert.messageText = "Library Sync"
+        alert.informativeText = sync.enabled ? sync.status : SyncController.explanation
+        if sync.running {
+            alert.addButton(withTitle: "Done")
+            alert.runModal()
+        } else if !sync.enabled {
+            alert.addButton(withTitle: "Choose Folder and Start Syncing")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.prompt = "Start Syncing"
+            if panel.runModal() == .OK, let url = panel.url { synchronize(url) }
+        } else if let book {
+            alert.messageText = "Remove this book?"
+            alert.informativeText = "Remove only this Mac’s download or remove the book from every synced library on the next sync. Copies in the folder are retained for recovery."
+            alert.addButton(withTitle: "Remove Download")
+            alert.addButton(withTitle: "Remove from All Libraries").hasDestructiveAction = true
+            alert.addButton(withTitle: "Cancel")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn: sync.queue(book)
+            case .alertSecondButtonReturn: sync.queue(book, everywhere: true)
+            default: return
+            }
+            synchronize()
+        } else {
+            alert.informativeText += "\nChanges are saved here first. Stopping leaves the folder and downloaded books intact."
+            for title in ["Sync Now", "Download All Books", "Stop Syncing", "Cancel"] { alert.addButton(withTitle: title) }
+            switch alert.runModal() {
+            case .alertFirstButtonReturn: synchronize()
+            case .alertSecondButtonReturn: sync.queue(); synchronize()
+            case .alertThirdButtonReturn: sync.disconnect()
+            default: break
+            }
+        }
+    }
     #endif
 
     init() throws {
@@ -147,8 +205,15 @@ final class Desk {
         result.dark = isolated ? ProcessInfo.processInfo.environment["SHIORI_DARK"] != nil : NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         #endif
         do {
-            switch req.action {
-            case "start":
+            if req.action == "start" {
+                defaults = Data(req.settings.utf8)
+                if !isolated {
+                    timer = Timer.scheduledTimer(withTimeInterval: 45, repeats: true) { [weak self] _ in self?.synchronize() }
+                    synchronize()
+                }
+            }
+            if req.action == "start" || reloadPreferences {
+                reloadPreferences = false
                 if FileManager.default.fileExists(atPath: preferences.path) {
                     frozen = true
                     let data = try store.load(preferences)
@@ -157,9 +222,15 @@ final class Desk {
                     result.settings = String(decoding: tidy, as: UTF8.self)
                     frozen = false
                 }
+            }
+            switch req.action {
+            case "sync": syncOptions(book: nil)
+            case "removeDownload": syncOptions(book: req.id)
             case "pick": if !isolated { add(native.pick()) }
             case "import": add([URL(fileURLWithPath: req.value)])
-            case "library", "quit": reader = nil
+            case "library", "quit":
+                reader = nil
+                if req.action == "library" { synchronize() }
             case "open": try open(req.id)
             case "new", "rename", "up", "down", "delete", "toggle":
                 try store.edit(req.action, id: req.id, value: req.value)
@@ -183,6 +254,10 @@ final class Desk {
             cards = result.cards
         }
         result.notice = notice
+        if !isolated {
+            result.syncEnabled = sync.enabled
+            result.syncLabel = sync.failed ? "Check sync" : sync.running ? "Syncing…" : "Library sync"
+        }
         result.busy = looking || imports != 0
         notice = ""
         return result

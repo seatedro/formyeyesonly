@@ -74,11 +74,20 @@ final class Library {
     private(set) var items: [LibraryItem] = []
     private(set) var importing = false
     var problem: String?
+    let sync = SyncController(root: URL.applicationSupportDirectory)
 
     init() {
         try? FileManager.default.createDirectory(at: Library.root, withIntermediateDirectories: true)
+        reload()
+    }
+
+    func reload() {
         let folders = (try? FileManager.default.contentsOfDirectory(at: Library.root, includingPropertiesForKeys: nil)) ?? []
-        items = folders.compactMap { try? JSONDecoder().decode(LibraryItem.self, from: Data(contentsOf: $0.appending(path: "item.json"))) }
+        items = folders.compactMap { folder in
+            guard let item = try? JSONDecoder().decode(LibraryItem.self, from: Data(contentsOf: folder.appending(path: "item.json"))),
+                  syncID(item.id), folder.lastPathComponent == item.id else { return nil }
+            return item
+        }
         sort()
     }
 

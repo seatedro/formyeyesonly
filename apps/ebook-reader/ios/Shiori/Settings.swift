@@ -93,12 +93,25 @@ final class SettingsStore {
 
     init() { reader = (try? Data(contentsOf: url)).flatMap(ReaderSettings.init(json:)) ?? ReaderSettings() }
 
+    func reload() {
+        if let data = try? Data(contentsOf: url), let updated = ReaderSettings(json: data) {
+            reader = updated
+            saving?.cancel()
+            saving = nil
+        }
+    }
+
+    var pending: Bool { saving != nil }
+
     private func save() {
         saving?.cancel()
         let data = reader.json, url = url
         saving = Task {
             try? await Task.sleep(for: .milliseconds(400))
-            if !Task.isCancelled { try? data.write(to: url, options: .atomic) }
+            if !Task.isCancelled {
+                try? data.write(to: url, options: .atomic)
+                saving = nil
+            }
         }
     }
 }

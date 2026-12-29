@@ -188,6 +188,11 @@ pub fn Library.select_all(mut lib: Library) {
     for s in lib.shown { lib.photos[s.to_u64()].selected = true }
 }
 
+pub fn Library.select_none(mut lib: Library) {
+    for p in mut lib.photos { p.selected = false }
+    lib.open = .None
+}
+
 pub fn Library.selected_count(lib: Library) -> u64 {
     let n: u64 = 0
     for p in lib.photos { if p.selected { n += 1 } }
@@ -370,6 +375,11 @@ pub fn Library.drag_edits(mut lib: Library, f: (Edits, Shot) -> Edits) {
         let c = lib.held[k]
         lib.put(c.photo, State { edits: f(c.before.edits, lib.shot_of(c.photo)), ..c.before })
     }
+}
+
+/// Changes the open photo's edits in one step.
+pub fn Library.change_open(mut lib: Library, f: (Edits, Shot) -> Edits) {
+    lib.change(.Open, { (s: State, shot: Shot) -> State => State { edits: f(s.edits, shot), ..s } })
 }
 
 /// Keeps a drag, as one step to undo.
