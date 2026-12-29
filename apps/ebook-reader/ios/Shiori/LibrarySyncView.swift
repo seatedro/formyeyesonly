@@ -1,32 +1,30 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct SyncSheet: View {
     let controller: SyncController
-    let run: (URL?) -> Void
-    @State private var choosing = false
+    let run: (Bool) -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    Label(controller.status, systemImage: controller.failed ? "exclamationmark.icloud" : "icloud")
-                    if controller.enabled {
-                        Button("Sync Now") { run(nil) }
-                        Button("Download All Books") { controller.queue(); run(nil) }
-                    }
+                    Toggle("Sync with iCloud", isOn: Binding {
+                        controller.enabled || (controller.running && !controller.failed)
+                    } set: { on in
+                        if on { run(true) } else { controller.disconnect() }
+                    })
                 } footer: {
-                    Text(controller.enabled ? "Changes are saved here first. Sync runs while Shiori is open. New reading positions appear when you return to the library." : SyncController.explanation)
+                    Text(SyncController.explanation)
                 }
-                Section {
-                    if controller.enabled {
-                        Button("Stop Syncing", role: .destructive) { controller.disconnect() }
-                    } else {
-                        Button("Choose Folder and Start Syncing") { choosing = true }
+                if controller.enabled || controller.failed || controller.running {
+                    Section {
+                        Label(controller.status, systemImage: controller.failed ? "exclamationmark.icloud" : "icloud")
+                        if controller.enabled {
+                            Button("Sync Now") { run(false) }
+                            Button("Download All Books") { controller.queue(); run(false) }
+                        }
                     }
-                } footer: {
-                    if controller.enabled { Text("Stopping leaves the folder and your downloaded books intact.") }
                 }
             }
             .disabled(controller.running)
@@ -34,9 +32,6 @@ struct SyncSheet: View {
             .background(Color("Shelf"))
             .navigationTitle("Library Sync")
             .toolbar { Button("Done") { dismiss() } }
-            .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { result in
-                if case .success(let url) = result { run(url) }
-            }
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
@@ -44,7 +39,7 @@ struct SyncSheet: View {
 }
 
 func removalMessage(_ item: LibraryItem, sync: Bool) -> String {
-    sync ? "Remove only the download, or remove “\(item.title)” from every synced library on the next sync. Copies in the folder are retained for recovery." :
+    sync ? "Remove only the download, or remove “\(item.title)” from every synced library on the next sync. iCloud keeps a recovery copy." :
         "“\(item.title)”, your place and your highlights will be deleted from this iPhone."
 }
 

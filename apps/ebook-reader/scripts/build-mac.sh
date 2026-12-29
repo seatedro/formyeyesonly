@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 export PATH="/usr/bin:$PATH:$HOME/.blood/bin"
 scripts/build-apple.sh macosx
 out="$PWD/build/macosx"
-app="$PWD/build/Shiori.app"
+app="${SHIORI_MAC_OUTPUT:-$PWD/build/Shiori.app}"
 kit="$app/Contents/Frameworks/ShioriKit.dylib"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
 cp mac/Info.plist "$app/Contents/Info.plist"

@@ -1,9 +1,11 @@
 import Foundation
 
 enum SyncError: String, LocalizedError {
-    case unsafe = "A sync file is damaged or needs a newer Shiori. Check the folder before trying again."
+    case unsafe = "A sync file is damaged or needs a newer Shiori. Your local books are still available."
     case changed = "The library changed. Shiori will try again."
-    case access = "Folder access changed. Check your iCloud account and choose the same folder again."
+    case access = "Shiori can’t reach this library in iCloud. Check iCloud Drive and try again."
+    case unavailable = "iCloud Drive is unavailable. Check that you’re signed in and this build of Shiori has iCloud access."
+    case account = "Sync paused. Sign back into the Apple Account you first used for this library."
     case waiting = "Waiting for iCloud to download library files."
     case pending = "Sync this book first. Its download hasn’t been verified yet."
     var errorDescription: String? { rawValue }

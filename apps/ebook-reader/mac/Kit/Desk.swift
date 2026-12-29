@@ -30,9 +30,9 @@ final class Desk {
     private var reloadPreferences = false
     private var timer: Timer?
 
-    private func synchronize(_ folder: URL? = nil) {
+    private func synchronize(enable: Bool = false) {
         guard !isolated else { return }
-        sync.run(folder: folder, defaults: defaults, canApply: {
+        sync.run(enable: enable, defaults: defaults, canApply: {
             self.reader == nil && self.imports == 0 && !self.frozen
         }, reload: {
             do {
@@ -40,29 +40,19 @@ final class Desk {
                 self.canvas.invalidate()
                 self.reloadPreferences = true
             } catch { self.notice = error.localizedDescription }
-        }, finished: { notify?() })
+        }, finished: {
+            if enable && self.sync.failed { self.notice = self.sync.status }
+            notify?()
+        })
     }
 
     private func syncOptions(book: String?) {
         guard !isolated else { return }
         let alert = NSAlert()
         alert.messageText = "Library Sync"
-        alert.informativeText = sync.enabled ? sync.status : SyncController.explanation
-        if sync.running {
-            alert.addButton(withTitle: "Done")
-            alert.runModal()
-        } else if !sync.enabled {
-            alert.addButton(withTitle: "Choose Folder and Start Syncing")
-            alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
-            let panel = NSOpenPanel()
-            panel.canChooseDirectories = true
-            panel.canChooseFiles = false
-            panel.prompt = "Start Syncing"
-            if panel.runModal() == .OK, let url = panel.url { synchronize(url) }
-        } else if let book {
+        if let book, sync.enabled {
             alert.messageText = "Remove this book?"
-            alert.informativeText = "Remove only this Mac’s download or remove the book from every synced library on the next sync. Copies in the folder are retained for recovery."
+            alert.informativeText = "Remove only this Mac’s download or remove the book from every synced library on the next sync. iCloud keeps a recovery copy."
             alert.addButton(withTitle: "Remove Download")
             alert.addButton(withTitle: "Remove from All Libraries").hasDestructiveAction = true
             alert.addButton(withTitle: "Cancel")
@@ -73,12 +63,27 @@ final class Desk {
             }
             synchronize()
         } else {
-            alert.informativeText += "\nChanges are saved here first. Stopping leaves the folder and downloaded books intact."
-            for title in ["Sync Now", "Download All Books", "Stop Syncing", "Cancel"] { alert.addButton(withTitle: title) }
+            alert.informativeText = SyncController.explanation + "\n\n" + sync.status
+            let toggle = CloudSwitch()
+            toggle.state = sync.enabled || sync.running ? .on : .off
+            toggle.isEnabled = !sync.running
+            toggle.setAccessibilityLabel("Sync with iCloud")
+            toggle.target = toggle
+            toggle.action = #selector(CloudSwitch.changed)
+            let row = NSStackView(views: [NSTextField(labelWithString: "Sync with iCloud"), toggle])
+            row.distribution = .equalSpacing
+            row.frame = NSRect(x: 0, y: 0, width: 250, height: 30)
+            alert.accessoryView = row
+            alert.addButton(withTitle: "Done")
+            if sync.enabled && !sync.running {
+                alert.addButton(withTitle: "Sync Now")
+                alert.addButton(withTitle: "Download All Books")
+            }
             switch alert.runModal() {
-            case .alertFirstButtonReturn: synchronize()
-            case .alertSecondButtonReturn: sync.queue(); synchronize()
-            case .alertThirdButtonReturn: sync.disconnect()
+            case .alertSecondButtonReturn: synchronize()
+            case .alertThirdButtonReturn: sync.queue(); synchronize()
+            case .OK:
+                if toggle.state == .on { synchronize(enable: true) } else { sync.disconnect() }
             default: break
             }
         }
@@ -256,7 +261,7 @@ final class Desk {
         result.notice = notice
         if !isolated {
             result.syncEnabled = sync.enabled
-            result.syncLabel = sync.failed ? "Check sync" : sync.running ? "Syncing…" : "Library sync"
+            result.syncLabel = sync.failed ? "Check iCloud" : sync.running ? "Syncing…" : "iCloud Sync"
         }
         result.busy = looking || imports != 0
         notice = ""

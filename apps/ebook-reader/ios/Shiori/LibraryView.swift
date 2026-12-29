@@ -103,8 +103,8 @@ struct LibraryView: View {
         .alert("Couldn’t Add Book", isPresented: Binding { library.problem != nil } set: { if !$0 { library.problem = nil } }) {} message: { Text(library.problem ?? "") }
     }
 
-    private func sync(_ folder: URL? = nil) {
-        library.sync.run(folder: folder, defaults: ReaderSettings().json, canApply: {
+    private func sync(_ enable: Bool = false) {
+        library.sync.run(enable: enable, defaults: ReaderSettings().json, canApply: {
             reading == nil && !library.importing && !settings.pending
         }, reload: {
             library.reload()
