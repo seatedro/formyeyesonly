@@ -1,9 +1,23 @@
 namespace rawcore
 
-priv fn sample_edits() -> Edits {
-    Edits {
-        exposure: 1.25, contrast: -20.0, highlights: -80.0, shadows: 35.5, saturation: 12.0,
-        temperature: 6100.0, tint: -7.5, custom_white_balance: 1,
+priv fn sample_edits() -> State {
+    State {
+        edits: Edits {
+            exposure: 1.25, contrast: -20.0, highlights: -80.0, shadows: 35.5, saturation: 12.0,
+            temperature: 6100.0, tint: -7.5, custom_white_balance: 1, ..no_edits()
+        },
+        ..no_state()
+    }
+}
+
+priv fn full_state() -> State {
+    let e = sample_edits().edits
+    State {
+        edits: Edits {
+            curve_count: 3, curve_x: [0.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], curve_y: [0.0, 0.625, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            crop_x: 0.4, crop_y: 0.55, crop_width: 0.5, crop_height: 0.75, angle: -2.5, turns: 3, ..e
+        },
+        rating: 4, rejected: 1,
     }
 }
 
@@ -15,8 +29,8 @@ test "edits are held to their limits" {
 
 test "sidecar text keeps every edit" {
     assert decode_sidecar(std.bytes.of_str(encode_sidecar(sample_edits())))? == sample_edits()
-    assert decode_sidecar(std.bytes.of_str(encode_sidecar(no_edits())))? == no_edits()
-    assert !encode_sidecar(no_edits()).contains("temperature")
+    assert decode_sidecar(std.bytes.of_str(encode_sidecar(no_state())))? == no_state()
+    assert !encode_sidecar(no_state()).contains("temperature")
 }
 
 priv fn refusal(text: str) -> Option<SidecarError> {
@@ -31,7 +45,7 @@ test "bad sidecars are refused" {
     assert refusal("{\"version\": 1}") == .Some(.Malformed)
     assert refusal("{\"version\": 1, \"edits\": {\"exposure\": \"2\"}}") == .Some(.Malformed)
     assert refusal("{\"version\": 1, \"edits\": {\"temperature\": 5000}}") == .Some(.Malformed)
-    assert refusal("{\"version\": 2, \"edits\": {}}") == .Some(.Newer)
+    assert refusal("{\"version\": 3, \"edits\": {}}") == .Some(.Newer)
 }
 
 priv fn save_refusal(path: str) -> Option<SidecarError> needs { std.sys.Fs } {
@@ -39,6 +53,27 @@ priv fn save_refusal(path: str) -> Option<SidecarError> needs { std.sys.Fs } {
         save_sidecar(path, sample_edits())?
         Option<SidecarError>.None
     } catch { e => .Some(e) }
+}
+
+test "ratings, curves and crops need version 2, and nothing else does" {
+    assert decode_sidecar(std.bytes.of_str(encode_sidecar(full_state())))? == full_state()
+    assert encode_sidecar(full_state()).contains("\"version\": 2")
+    assert encode_sidecar(sample_edits()).contains("\"version\": 1")
+    assert encode_sidecar(State { rating: 1, ..no_state() }).contains("\"version\": 2")
+}
+
+test "a version 1 file from the first engine still opens" {
+    let old = "{\n  \"version\": 1,\n  \"edits\": {\n    \"exposure\": 0.5,\n    \"contrast\": 10,\n    \"highlights\": 0,\n    \"shadows\": 0,\n    \"saturation\": 0\n  }\n}\n"
+    let state = decode_sidecar(std.bytes.of_str(old))?
+    assert state == State { edits: Edits { exposure: 0.5, contrast: 10.0, ..no_edits() }, ..no_state() }
+}
+
+test "impossible ratings, turns and curves are refused" {
+    assert refusal("{\"version\": 2, \"rating\": 6, \"edits\": {}}") == .Some(.Malformed)
+    assert refusal("{\"version\": 2, \"rejected\": 1, \"edits\": {}}") == .Some(.Malformed)
+    assert refusal("{\"version\": 2, \"edits\": {\"turns\": 4}}") == .Some(.Malformed)
+    assert refusal("{\"version\": 2, \"edits\": {\"curve\": [[0, 0]]}}") == .Some(.Malformed)
+    assert refusal("{\"version\": 2, \"edits\": {\"curve\": [[0, 0], 1]}}") == .Some(.Malformed)
 }
 
 test "saving writes only the sidecar" {

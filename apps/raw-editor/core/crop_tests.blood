@@ -1,0 +1,109 @@
+namespace rawcore
+
+priv fn shot() -> Shot { Shot { width: 6000, height: 4000, temperature: 5200.0, tint: 3.0 } }
+
+priv fn close(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.0005 }
+
+/// Whether all four corners of the finished picture lie on the photo.
+priv fn inside(e: Edits) -> bool {
+    let m = placement(e, shot())
+    for i in 0u64..4 {
+        let u = (i % 2).to_f32()
+        let v = (i / 2).to_f32()
+        let x = m[0] * u + m[1] * v + m[2]
+        let y = m[4] * u + m[5] * v + m[6]
+        if x < -0.0005 || x > 1.0005 || y < -0.0005 || y > 1.0005 { return false }
+    }
+    true
+}
+
+test "an uncropped photo maps straight through" {
+    let m = placement(no_edits(), shot())
+    assert close(m[0], 1.0) && close(m[1], 0.0) && close(m[2], 0.0)
+    assert close(m[4], 0.0) && close(m[5], 1.0) && close(m[6], 0.0)
+}
+
+test "a clockwise turn puts the photo's top left at the top right" {
+    let m = placement(turn(no_edits(), true), shot())
+    assert close(m[0] + m[2], 0.0) && close(m[4] + m[6], 0.0)
+    let back = turn(turn(no_edits(), true), false)
+    assert back == no_edits()
+}
+
+test "a turned crop still shows the same part of the photo" {
+    let e = Edits { crop_x: 0.3, crop_y: 0.4, crop_width: 0.4, crop_height: 0.5, ..no_edits() }
+    let before = placement(e, shot())
+    let after = placement(turn(e, true), shot())
+    // The top left of the picture before is the top right after.
+    assert close(before[2], after[0] + after[2]) && close(before[6], after[4] + after[6])
+}
+
+test "straightening never shows an empty corner, and undoing it brings the whole photo back" {
+    for i in 0u64..19 {
+        let e = straighten(no_edits(), i.to_f32() * 5.0 - 45.0, shot())
+        assert inside(e)
+        assert close(e.crop_width, e.crop_height)
+    }
+    let there = straighten(no_edits(), 12.0, shot())
+    let back = straighten(there, 0.0, shot())
+    assert close(back.crop_width, 1.0) && close(back.crop_height, 1.0)
+}
+
+test "moving, scaling and reshaping stay inside the photo" {
+    let e = straighten(no_edits(), 7.0, shot())
+    e = with_ratio(e, 1.0, shot())
+    let (w, h) = cropped_size(e, shot())
+    assert close(w / h, 1.0) && inside(e)
+    e = scale_crop(e, 2.0, shot())
+    e = move_crop(e, 5.0, -5.0, shot())
+    assert inside(e)
+    e = turn(e, false)
+    e = scale_crop(e, 0.01, shot())
+    assert inside(e)
+    e = scale_crop(e, 10000.0, shot())
+    assert e.crop_width >= MIN_CROP * 0.99 && e.crop_height >= MIN_CROP * 0.99
+}
+
+test "dragging the photo right shows more of its left" {
+    let e = scale_crop(no_edits(), 2.0, shot())
+    assert move_crop(e, 0.1, 0.0, shot()).crop_x < e.crop_x
+}
+
+test "a curve passes through its points and never turns back" {
+    let e = Edits { curve_count: 4, curve_x: [0.0, 0.25, 0.75, 1.0, 0.0, 0.0, 0.0, 0.0], curve_y: [0.0, 0.1, 0.9, 1.0, 0.0, 0.0, 0.0, 0.0], ..no_edits() }
+    let t = curve_table(e)
+    assert close(t[16], 0.1) && close(t[48], 0.9) && t[0] == 0.0 && t[64] == 1.0
+    for i in 0u64..64 { assert t[i + 1] >= t[i] }
+}
+
+test "pressing the curve adds a point, or takes the one that is there" {
+    let .Some((e, i)) = curve_press(no_edits(), 0.5, 0.5, 0.05) else { assert false; return }
+    assert i == 1 && e.curve_count == 3 && close(e.curve_y[1], 0.5)
+    let moved = curve_move(e, 1, 0.9, 0.7)
+    assert close(moved.curve_x[1], 0.9) && close(moved.curve_y[1], 0.7)
+    let .Some((same, j)) = curve_press(moved, 0.91, 0.69, 0.05) else { assert false; return }
+    assert j == 1 && same == moved
+    assert curve_move(moved, 1, 4.0, 0.5).curve_x[1] < 1.0
+    assert curve_remove(moved, 1) == no_edits()
+}
+
+test "damaged curves are put in order or dropped" {
+    let nan: f32 = std.f32.from_bits(0x7fc0_0000)
+    let e = clamp_edits(Edits { curve_count: 9, curve_x: [1.0, 0.0, 0.5, 0.5, nan, 0.2, 0.2, 7.0], curve_y: [nan; 8], ..no_edits() })
+    for i in 1..e.curve_count.to_u64() { assert e.curve_x[i] > e.curve_x[i - 1] }
+    assert clamp_edits(Edits { curve_count: 1, ..no_edits() }) == no_edits()
+}
+
+test "white balance starts from the camera's, and changing one half keeps the other" {
+    let e = with_field(no_edits(), .Temperature, 6000.0, shot())
+    assert e.custom_white_balance == 1 && e.tint == 3.0 && e.temperature == 6000.0
+    assert without_field(e, .Tint, shot()) == no_edits()
+}
+
+test "copying groups leaves the rest" {
+    let from = Edits { exposure: 1.0, contrast: 20.0, crop_width: 0.5, crop_x: 0.4, ..no_edits() }
+    let to = Edits { saturation: 9.0, ..no_edits() }
+    let look = copy_groups(from, to, GROUPS_LOOK)
+    assert look.exposure == 1.0 && look.saturation == 0.0 && look.crop_width == 1.0
+    assert copy_groups(from, to, GROUP_CROP) == Edits { crop_width: 0.5, crop_x: 0.4, ..to }
+}

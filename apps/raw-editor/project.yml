@@ -8,6 +8,7 @@ settings:
     SWIFT_VERSION: "6.0"
     GCC_C_LANGUAGE_STANDARD: gnu23
     CLANG_ENABLE_OBJC_ARC: YES
+    CLANG_WARN_COMMA: NO
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     GENERATE_INFOPLIST_FILE: YES
     HEADER_SEARCH_PATHS: ["$(SRCROOT)/engine/include", "$(SRCROOT)/build/core/$(PLATFORM_NAME)"]
@@ -26,12 +27,7 @@ targetTemplates:
       - sdk: CoreImage.framework
       - sdk: ImageIO.framework
       - sdk: Metal.framework
-  Shell:
-    templates: [WithEngine]
-    type: application
-    sources: [shells/shared]
-    settings:
-      SWIFT_OBJC_BRIDGING_HEADER: engine/include/raw_engine.h
+      - sdk: libcompression.tbd
   Tests:
     templates: [WithEngine]
     type: bundle.unit-test
@@ -39,21 +35,6 @@ targetTemplates:
     settings:
       GCC_PREPROCESSOR_DEFINITIONS: ['SAMPLES=\"$(SRCROOT)/samples\"']
 targets:
-  MacShell:
-    templates: [Shell]
-    platform: macOS
-    sources: [shells/mac]
-    settings:
-      CODE_SIGN_IDENTITY: "-"
-  PhoneShell:
-    templates: [Shell]
-    platform: iOS
-    sources: [shells/phone]
-    settings:
-      TARGETED_DEVICE_FAMILY: "1"
-      INFOPLIST_KEY_UILaunchScreen_Generation: YES
-      INFOPLIST_KEY_UIFileSharingEnabled: YES
-      INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
   MacTests:
     templates: [Tests]
     platform: macOS
@@ -62,23 +43,7 @@ targets:
   PhoneTests:
     templates: [Tests]
     platform: iOS
-  PhoneUITests:
-    type: bundle.ui-testing
-    platform: iOS
-    sources: [tests/ui]
-    settings:
-      OTHER_LDFLAGS: []
-      TEST_TARGET_NAME: PhoneShell
-    dependencies:
-      - target: PhoneShell
 schemes:
-  MacShell:
-    build: { targets: { MacShell: all } }
-  PhoneShell:
-    build: { targets: { PhoneShell: all } }
-  PhoneUITests:
-    build: { targets: { PhoneShell: all, PhoneUITests: [test] } }
-    test: { targets: [PhoneUITests] }
   MacTests:
     build: { targets: { MacTests: [test] } }
     test: { targets: [MacTests] }
