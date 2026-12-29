@@ -1,5 +1,6 @@
-PRODUCT_BUNDLE_IDENTIFIER = ro.seated.portlight
-PRODUCT_NAME = Portlight
+PRODUCT_BUNDLE_IDENTIFIER = ro.seated.starboard
+PRODUCT_NAME = Starboard
+INFOPLIST_KEY_CFBundleDisplayName = Starboard
 ALWAYS_SEARCH_USER_PATHS = NO
 MARKETING_VERSION = 1.0
 CURRENT_PROJECT_VERSION = 1
@@ -10,5 +11,5 @@ GENERATE_INFOPLIST_FILE = YES
 INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES
 INFOPLIST_KEY_UILaunchScreen_Generation = YES
 INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait
-SWIFT_OBJC_BRIDGING_HEADER = Portlight/Landscape.h
+SWIFT_OBJC_BRIDGING_HEADER = Starboard/Landscape.h
 GCC_OPTIMIZATION_LEVEL = 3

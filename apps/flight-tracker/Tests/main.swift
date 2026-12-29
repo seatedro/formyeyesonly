@@ -18,7 +18,7 @@ precondition(!restored.isValid)
 precondition(Journey(flight: nil, date: start, position: 1, preview: true).status == "Landed")
 print("Schedule checks passed")
 
-let airports = Airport.parse(try String(contentsOfFile: "Portlight/Airports.csv", encoding: .utf8))
+let airports = Airport.parse(try String(contentsOfFile: "Starboard/Airports.csv", encoding: .utf8))
 func date(_ text: String) -> Date { ISO8601DateFormatter().date(from: text)! }
 
 func plan(_ from: String, _ to: String, _ departure: String, lead: Double = 120,

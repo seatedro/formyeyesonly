@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct Portlight: App {
+struct Starboard: App {
     var body: some Scene { WindowGroup { Tracker() } }
 }
 
@@ -37,6 +37,7 @@ struct Tracker: View {
                 let width = min(geo.size.width-32, (geo.size.height-200)*0.86)
                 VStack(spacing:0) {
                     header(journey, report)
+                        .printed(light)
                     if let flight {
                         HStack {
                             Button("Sleep plan", systemImage: "bed.double.fill") { openPlan(flight) }
@@ -52,6 +53,7 @@ struct Tracker: View {
                         .font(.system(size:13, weight:.semibold, design:.rounded))
                         .lineLimit(1).minimumScaleFactor(0.7).frame(height:42)
                         .buttonStyle(.plain)
+                        .printed(light)
                         .sheet(isPresented:$sleepPlan) { SleepView(flight:flight) }
                         .sheet(isPresented:$tracking) { TrackingView(flight:flight, signal:report) }
                     }
@@ -74,18 +76,20 @@ struct Tracker: View {
                         .monospacedDigit()
                     }
                     .lineLimit(1).minimumScaleFactor(0.68)
+                    .printed(light)
                     Route(journey:journey, live:report.fix != nil && preview == nil) { value in
                         playback = nil
                         preview = value
                     }
                     .padding(.top,6)
                     .padding(.bottom,16)
+                    .printed(light)
                 }
                 .padding(.horizontal,23)
                 .frame(width:geo.size.width,height:geo.size.height)
                 .foregroundStyle(light.ink)
             }
-            .background(light.wall.ignoresSafeArea())
+            .background(light.wall.printed(light, stock:true).ignoresSafeArea())
             .preferredColorScheme(light.dark ? .dark : .light)
             .task(id: phase == .active && !library ? key : nil) {
                 guard let key, let code = flight?.callsign, phase == .active, !library else { return }

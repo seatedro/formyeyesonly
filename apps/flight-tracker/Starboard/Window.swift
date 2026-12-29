@@ -7,6 +7,15 @@ extension Color {
     }
 }
 
+extension View {
+    func printed(_ light: Light, stock: Bool = false) -> some View {
+        compositingGroup()
+            .colorEffect(ShaderLibrary.cabinPrint(.boundingRect, .color(light.wall), .color(light.ink),
+                                                   .float(Float(light.index)), .float(Float(light.next)),
+                                                   .float(Float(light.blend)), .float(stock ? 1 : 0)))
+    }
+}
+
 struct Light {
     let index: Int
     let next: Int
@@ -132,6 +141,7 @@ struct CabinWindow: View {
                                           startPoint:.top,endPoint:.bottom))
                     .overlay(pane.stroke(.white.opacity(0.52),lineWidth:1))
                     .shadow(color:.black.opacity(0.15),radius:3,y:2)
+                    .printed(light)
                 ZStack {
                     scenery
                         .compositingGroup()
@@ -197,6 +207,7 @@ struct CabinWindow: View {
                 .shadow(color:.white.opacity(0.72),radius:0,y:1).padding(.bottom,12)
         }
         .shadow(color:.black.opacity(0.42),radius:5,y:4)
+        .printed(light)
         .offset(y:y)
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance:0)

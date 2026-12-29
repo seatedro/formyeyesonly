@@ -48,14 +48,48 @@ static half3 separate(half3 c, int scene, float screen) {
     return ink(inks[scene][tone]);
 }
 
+static float printScreen(uint2 cell) {
+    float phase = ((cell.x + cell.y) & 1u) ? 0.27 : -0.27;
+    return phase + (speckle(cell) - 0.5) * 0.46 + (speckle(cell / 3u) - 0.5) * 0.23;
+}
+
 [[ stitchable ]] half4 newsprint(float2 position, SwiftUI::Layer layer, float index, float next, float blend) {
     constexpr float pitch = 1.5;
     uint2 cell = uint2(floor(max(position, float2(0)) / pitch));
     float2 center = (float2(cell) + 0.5) * pitch;
     half3 c = (layer.sample(center - float2(0.36)) + layer.sample(center + float2(0.36))).rgb * 0.5h;
-    float phase = ((cell.x + cell.y) & 1u) ? 0.27 : -0.27;
-    float screen = phase + (speckle(cell) - 0.5) * 0.46 + (speckle(cell / 3u) - 0.5) * 0.23;
+    float screen = printScreen(cell);
     half3 result = separate(c, int(index), screen);
     if (blend > 0) result = mix(result, separate(c, int(next), screen), half(blend));
     return half4(result, 1);
+}
+
+[[ stitchable ]] half4 cabinPrint(float2 position, half4 source, float4 bounds,
+                                  half4 wall, half4 type, float index, float next, float blend, float stock) {
+    if (source.a < 0.001h) return source;
+    uint2 cell = uint2(floor(max(position, float2(0)) / 1.5));
+    float screen = printScreen(cell);
+    half3 shadow = mix(ink(inks[int(index)][1]), ink(inks[int(next)][1]), half(blend));
+    half3 paper = mix(ink(inks[int(index)][6]), ink(inks[int(next)][6]), half(blend));
+    if (stock > 0.5) {
+        float2 uv = (position - bounds.xy) / max(bounds.zw, float2(1));
+        float relief = 0.16 - 0.35 * uv.y - 0.18 * abs(uv.x - 0.5);
+        float grain = relief + screen + (speckle(cell / 7u) - 0.5) * 0.16;
+        half highlight = min(0.24h, 0.19h / max(distance(wall.rgb, paper), 0.01h));
+        half3 tint = grain < -0.39 ? mix(wall.rgb, shadow, 0.18h) :
+                     grain > 0.37 ? mix(wall.rgb, paper, highlight) : wall.rgb;
+        return half4(tint, 1);
+    }
+    half3 base = source.rgb / source.a;
+    half coverage = source.a;
+    if (distance(base, type.rgb) < 0.12h) {
+        base = screen > 0.18 ? mix(type.rgb, wall.rgb, 0.23h) : type.rgb;
+        coverage = coverage < 0.12h ? coverage * (screen > 0.16 ? 2.4h : 0.9h) :
+                   mix(coverage, step(0.5h, coverage + half(screen * 0.62)), 0.38h);
+    } else {
+        half density = clamp(round(coverage * 5.h + half(screen)), 0.h, 5.h) / 5.h;
+        coverage = mix(coverage, density, 0.88h);
+        base = mix(base, screen > 0 ? paper : shadow, 0.12h);
+    }
+    return half4(base * coverage, coverage);
 }
