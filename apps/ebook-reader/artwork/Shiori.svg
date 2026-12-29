@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="light" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <style>
+    .dark #ground { fill: url(#ink); }
+    .dark #ribbon { fill: url(#paper); }
+    .dark #sun { fill: #e74624; }
+    .tinted #ground { fill: #171717; }
+    .tinted #ribbon { fill: #ffffff; }
+    .tinted #sun { fill: #737373; }
+  </style>
+  <defs>
+    <linearGradient id="paper" x2="0" y2="1">
+      <stop stop-color="#fff9ea"/>
+      <stop offset="1" stop-color="#f0e3ca"/>
+    </linearGradient>
+    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x2="0" y2="1024">
+      <stop stop-color="#313b3c"/>
+      <stop offset="1" stop-color="#121c20"/>
+    </linearGradient>
+  </defs>
+  <rect id="ground" width="1024" height="1024" fill="url(#paper)"/>
+  <g id="ribbon" fill="url(#ink)">
+    <path id="sky" d="M286 627V228Q286 174 340 174H684Q738 174 738 228V306C636 540 403 459 286 627Z"/>
+    <path id="page" d="M286 711C385 543 626 633 738 395V832Q738 857 716 843L512 712 308 843Q286 857 286 832Z"/>
+  </g>
+  <circle id="sun" cx="439" cy="350" r="86" fill="#f55332"/>
+</svg>
