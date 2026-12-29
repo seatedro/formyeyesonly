@@ -3,10 +3,15 @@
 Package {
     name: "quark.app"
     caps: []
+    test_caps: [.Env, .Fs]
     deps: [
         Dep { name: "quark" }
         Dep { name: "quark.ui" }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
     ]
-    ffi: .Some { value: Ffi { symbols: ["quark_ios_bind_surface"] } }
+    ffi: .Some { value: Ffi {
+        symbols: ["quark_ios_bind_surface", "quark_window_*"]
+        macos: Link { c_sources: ["mac/window.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
+    } }
 }

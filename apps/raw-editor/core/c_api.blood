@@ -1,59 +1,17 @@
 /// The C functions the engine calls. Paths are UTF-8 bytes with a length.
 namespace rawcore
 
-pub const OK: i32 = 0
-
-priv fn code(e: SidecarError) -> i32 {
-    match e {
-        .Missing => 1,
-        .Malformed => 2,
-        .Newer => 3,
-        .NotASidecar => 4,
-        .Io => 5,
-    }
-}
-
 @export("rawcore_solve")
-pub fn c_solve(edits: Edits, shot_temperature: f32, shot_tint: f32, output: u32, mut out: Develop) {
-    out = solve(edits, shot_temperature, shot_tint, output)
+pub fn c_solve(edits: Edits, shot: Shot, output: u32, mut out: Develop) {
+    out = solve(edits, shot, output)
 }
 
-@export("rawcore_clamp")
-pub fn c_clamp(mut edits: Edits) { edits = clamp_edits(edits) }
+@export("rawcore_no_edits")
+pub fn c_no_edits(mut out: Edits) { out = no_edits() }
 
 /// The CPU version of the shader, for tests. `rgb` holds one pixel and is replaced.
 @export("rawcore_develop_pixel")
 pub fn c_develop_pixel(develop: Develop, mut rgb: [f32]) {
     let done = develop_pixel(develop, rgb[0], rgb[1], rgb[2])
     for i in 0u64..3 { rgb[i] = done[i] }
-}
-
-/// Writes the sidecar path for a photo, as much as fits, and returns its whole length.
-@export("rawcore_sidecar_path")
-pub fn c_sidecar_path(photo: [u8], mut out: [u8]) -> u64 {
-    let path = sidecar_path(std.text.from_utf8_lossy(photo))
-    let _ = std.slice.copy_bytes(mut out, std.bytes.of_str(path))
-    path.len()
-}
-
-/// 0, or 1 missing, 2 malformed, 3 written by a newer version, 4 not a sidecar path, 5 read error.
-@export("rawcore_sidecar_load")
-pub fn c_sidecar_load(path: [u8], mut edits: Edits) -> i32 {
-    provide { std.sys.SystemFs } {
-        try {
-            edits = load_sidecar(std.text.from_utf8_lossy(path))?
-            OK
-        } catch { e => code(e) }
-    }
-}
-
-/// The codes of `rawcore_sidecar_load`; 5 is also a write error.
-@export("rawcore_sidecar_save")
-pub fn c_sidecar_save(path: [u8], edits: Edits) -> i32 {
-    provide { std.sys.SystemFs } {
-        try {
-            save_sidecar(std.text.from_utf8_lossy(path), edits)?
-            OK
-        } catch { e => code(e) }
-    }
 }

@@ -1,4 +1,4 @@
-/// Quark's default dark theme, from its 12-step Oklch scales.
+/// Quark's default dark theme, from its 12-step Oklch scales, and a light one.
 namespace quark.ui
 
 priv const L: [f32; 12] = [0.17, 0.20, 0.23, 0.26, 0.29, 0.32, 0.37, 0.44, 0.58, 0.65, 0.86, 0.95]
@@ -49,6 +49,8 @@ pub struct Theme {
     pub ui_font_size: f32 = 13.0
     /// Height of a text field.
     pub control_height: f32 = 28.0
+    /// Picks the window's title bar and the slider's thumb.
+    pub light: bool = false
 }
 
 pub fn Theme.default_dark() -> Theme {
@@ -64,6 +66,23 @@ pub fn Theme.default_dark() -> Theme {
             text_strong: quark.Color.rgba(240, 240, 245, 255)
             accent: dark(255.0, blue, 8)
             accent_strong: dark(255.0, blue, 9)
+        }
+    }
+}
+
+pub fn Theme.default_light() -> Theme {
+    let hue: f32 = 255.0
+    Theme {
+        light: true
+        colors: ThemeColors {
+            background: oklch(0.99, 0.002, hue)
+            surface: oklch(0.955, 0.004, hue)
+            border: oklch(0.89, 0.006, hue)
+            text: oklch(0.30, 0.012, hue)
+            text_muted: oklch(0.53, 0.015, hue)
+            text_strong: oklch(0.18, 0.012, hue)
+            accent: oklch(0.55, 0.14, hue)
+            accent_strong: oklch(0.48, 0.15, hue)
         }
     }
 }

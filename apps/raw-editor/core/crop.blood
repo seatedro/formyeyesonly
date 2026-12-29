@@ -1,0 +1,144 @@
+/// Where the finished picture lies on the photo. Every change keeps the frame inside the photo, so no
+/// empty corner can show.
+namespace rawcore
+
+pub const MIN_CROP: f32 = 0.05
+
+/// The photo's size after its quarter turns.
+pub fn turned_size(e: Edits, shot: Shot) -> (f32, f32) {
+    let w = std.num.max(shot.width, 1).to_f32()
+    let h = std.num.max(shot.height, 1).to_f32()
+    if e.turns % 2 == 0 { (w, h) } else { (h, w) }
+}
+
+/// The finished picture's size in the photo's own pixels.
+pub fn cropped_size(e: Edits, shot: Shot) -> (f32, f32) {
+    let (w, h) = turned_size(e, shot)
+    (std.f32.max(e.crop_width * w, 1.0), std.f32.max(e.crop_height * h, 1.0))
+}
+
+priv fn radians(degrees: f32) -> f32 { degrees * 0.017453292 }
+
+/// Half the width and height the tilted frame covers.
+priv fn reach_of(e: Edits, shot: Shot) -> (f32, f32) {
+    let (w, h) = cropped_size(e, shot)
+    let c = std.f32.abs(std.f32.cos(radians(e.angle)))
+    let s = std.f32.abs(std.f32.sin(radians(e.angle)))
+    ((c * w + s * h) * 0.5, (s * w + c * h) * 0.5)
+}
+
+/// How much larger the frame could be, were its middle free.
+priv fn room(e: Edits, shot: Shot) -> f32 {
+    let (w, h) = turned_size(e, shot)
+    let (x, y) = reach_of(e, shot)
+    std.f32.min(w * 0.5 / x, h * 0.5 / y)
+}
+
+/// Shrinks the frame until it fits, keeping its shape, then moves it inside the photo.
+pub fn fit_crop(e: Edits, shot: Shot) -> Edits {
+    let out = clamp_edits(e)
+    let scale = std.f32.min(room(out, shot), 1.0)
+    out.crop_width = out.crop_width * scale
+    out.crop_height = out.crop_height * scale
+    let (w, h) = turned_size(out, shot)
+    let (x, y) = reach_of(out, shot)
+    let edge_x = std.f32.min(x / w, 0.5)
+    let edge_y = std.f32.min(y / h, 0.5)
+    out.crop_x = std.f32.clamp(out.crop_x, edge_x, 1.0 - edge_x)
+    out.crop_y = std.f32.clamp(out.crop_y, edge_y, 1.0 - edge_y)
+    out
+}
+
+/// Turns the photo under the frame. A frame that was as large as it could be stays so.
+pub fn straighten(e: Edits, angle: f32, shot: Shot) -> Edits {
+    let full = room(e, shot) < 1.002
+    let out = e
+    out.angle = limit(angle, -45.0, 45.0)
+    if full {
+        let grow = room(out, shot)
+        out.crop_width = out.crop_width * grow
+        out.crop_height = out.crop_height * grow
+    }
+    fit_crop(out, shot)
+}
+
+/// The largest frame of shape `ratio`, width over height, around the same middle. A `ratio` of 0
+/// takes the photo's own shape.
+pub fn with_ratio(e: Edits, ratio: f32, shot: Shot) -> Edits {
+    let (w, h) = turned_size(e, shot)
+    let shape = if ratio > 0.0 { ratio } else { w / h }
+    let out = e
+    let wide = std.f32.min(w, h * shape)
+    out.crop_width = wide / w
+    out.crop_height = wide / shape / h
+    let scale = room(out, shot)
+    out.crop_width = std.f32.min(out.crop_width * scale, 1.0)
+    out.crop_height = std.f32.min(out.crop_height * scale, 1.0)
+    fit_crop(out, shot)
+}
+
+/// Crops in for a `factor` above 1 and out below it.
+pub fn scale_crop(e: Edits, factor: f32, shot: Shot) -> Edits {
+    if !(factor > 0.0) || !std.f32.is_finite(factor) { return e }
+    let least = std.f32.max(MIN_CROP / e.crop_width, MIN_CROP / e.crop_height)
+    let scale = std.f32.clamp(1.0 / factor, std.f32.min(least, 1.0), std.f32.max(room(e, shot), 1.0))
+    let out = e
+    out.crop_width = e.crop_width * scale
+    out.crop_height = e.crop_height * scale
+    fit_crop(out, shot)
+}
+
+/// Moves the photo under the frame by fractions of the frame's size.
+pub fn move_crop(e: Edits, dx: f32, dy: f32, shot: Shot) -> Edits {
+    let (w, h) = turned_size(e, shot)
+    let (cw, ch) = cropped_size(e, shot)
+    let c = std.f32.cos(radians(e.angle))
+    let s = std.f32.sin(radians(e.angle))
+    let out = e
+    out.crop_x = e.crop_x - (c * dx * cw + s * dy * ch) / w
+    out.crop_y = e.crop_y - (c * dy * ch - s * dx * cw) / h
+    fit_crop(out, shot)
+}
+
+/// Swaps the frame between lying and standing.
+pub fn flip_ratio(e: Edits, shot: Shot) -> Edits {
+    let (cw, ch) = cropped_size(e, shot)
+    with_ratio(e, ch / cw, shot)
+}
+
+/// A quarter turn; the crop turns with the photo.
+pub fn turn(e: Edits, clockwise: bool) -> Edits {
+    let out = e
+    out.turns = (e.turns + (if clockwise { 1 } else { 3 })) % 4
+    out.crop_width = e.crop_height
+    out.crop_height = e.crop_width
+    if clockwise {
+        out.crop_x = 1.0 - e.crop_y
+        out.crop_y = e.crop_x
+    } else {
+        out.crop_x = e.crop_y
+        out.crop_y = 1.0 - e.crop_x
+    }
+    out
+}
+
+/// Maps a place on the finished picture to one on the upright photo, both from 0 to 1 from the top
+/// left: x = m0 u + m1 v + m2, y = m4 u + m5 v + m6.
+pub fn placement(e: Edits, shot: Shot) -> [f32; 8] {
+    let (w, h) = turned_size(e, shot)
+    let (cw, ch) = cropped_size(e, shot)
+    let c = std.f32.cos(radians(e.angle))
+    let s = std.f32.sin(radians(e.angle))
+    let xu = c * cw / w
+    let xv = s * ch / w
+    let yu = 0.0 - s * cw / h
+    let yv = c * ch / h
+    let x0 = e.crop_x - (xu + xv) * 0.5
+    let y0 = e.crop_y - (yu + yv) * 0.5
+    match e.turns % 4 {
+        0 => [xu, xv, x0, 0.0, yu, yv, y0, 0.0]
+        1 => [yu, yv, y0, 0.0, 0.0 - xu, 0.0 - xv, 1.0 - x0, 0.0]
+        2 => [0.0 - xu, 0.0 - xv, 1.0 - x0, 0.0, 0.0 - yu, 0.0 - yv, 1.0 - y0, 0.0]
+        _ => [0.0 - yu, 0.0 - yv, 1.0 - y0, 0.0, xu, xv, x0, 0.0]
+    }
+}

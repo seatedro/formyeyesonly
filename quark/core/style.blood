@@ -2,7 +2,7 @@
 namespace quark
 
 @derive(Copy, Eq) pub enum FontWeight { Normal, Medium, Semibold, Bold }
-@derive(Copy, Eq) pub enum FlexDirection { Row, Column }
+@derive(Copy, Eq) pub enum FlexDirection { Row, Column, Stack }
 @derive(Copy, Eq) pub enum AlignItems { Stretch, Start, Center, End }
 @derive(Copy, Eq) pub enum JustifyContent { Start, Center, End, SpaceBetween }
 

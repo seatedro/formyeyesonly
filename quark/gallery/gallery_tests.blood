@@ -91,3 +91,22 @@ test "resizing the window switches between the two layouts" {
     let .Some(slider) = h.bounds("exposure") else { assert false; return }
     assert h.bounds("photo.0") is .Some(r) && r.y > slider.y
 }
+
+test "a picture shows the engine's texture" {
+    provide { ui.WindowHost, ui.MacUnsafeHost, gallery.Engine, gallery.EngineSource, std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("gallery")?
+        let path = std.path.join(folder.path(), "gallery.png")
+        let sizes: Vec<u64> = []
+        let options = quark.app.WindowOptions { title: "Gallery", width: 960.0, height: 640.0 }
+        for start in [Option<gallery.Msg>.None, .Some(.Open(3))] {
+            if quark.app.Offscreen.open<gallery.Gallery, gallery.Msg>(gallery.Gallery {}, start, options) is .Some(o) {
+                assert o.picture(path)
+                sizes.push((std.sys.Fs.read(path) ?? []).len())
+                o.close()
+            }
+        }
+        // The photo adds detail that the empty place lacks. Without a GPU there are no pictures.
+        assert sizes.is_empty() || sizes[1] > sizes[0] + 20_000
+        folder.close()?
+    }
+}

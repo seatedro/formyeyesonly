@@ -1,0 +1,82 @@
+/// Looks saved under a name, one JSON file each in a folder of the app's own.
+namespace rawcore
+
+pub const PRESET_VERSION: u64 = 1
+priv const PRESET_SUFFIX: str = ".preset.json"
+
+pub struct Preset {
+    pub name: str
+    /// The groups of `edits` it sets, as `GROUP_*` bits.
+    pub groups: u32
+    pub edits: Edits
+}
+
+priv const GROUP_NAMES: [str; 6] = ["white balance", "exposure", "contrast", "tones", "saturation", "crop"]
+
+/// The name's bytes that are safe in a file name; the others become `%` and two digits.
+priv fn file_stem(name: str) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = ""
+    for b in std.bytes.of_str(name) {
+        if std.text.is_ascii_alnum(b) || b == 32 || b == 45 || b == 95 { out.push_byte(b) } else {
+            out.push("%")
+            out.push_byte(digits.byte((b >> 4).to_u64()))
+            out.push_byte(digits.byte((b & 15).to_u64()))
+        }
+    }
+    out
+}
+
+pub fn preset_path(folder: str, name: str) -> str { std.path.join(folder, "${file_stem(name)}${PRESET_SUFFIX}") }
+
+pub fn encode_preset(p: Preset) -> str {
+    let out = "{\n  \"version\": ${PRESET_VERSION},\n  \"name\": ${std.json.encode(p.name)},\n  \"sets\": ["
+    let first = true
+    for i in 0..GROUP_NAMES.len() {
+        if p.groups & (1u32 << i.to_u32()) == 0 { continue }
+        if !first { out.push(", ") }
+        out.push("\"${GROUP_NAMES[i]}\"")
+        first = false
+    }
+    out.push("],\n  \"edits\": ${encode_edits(clamp_edits(p.edits), "  ")}\n}\n")
+    out
+}
+
+pub fn decode_preset(text: [u8]) -> Preset fails { SidecarError } {
+    let root = versioned(text, PRESET_VERSION)?
+    let .Some(name_value) = root.get_view("name") else { fail SidecarError.Malformed }
+    let .Some(name) = name_value.as_str() else { fail SidecarError.Malformed }
+    let .Some(sets) = root.get_view("sets") else { fail SidecarError.Malformed }
+    let .Some(edits) = root.get_view("edits") else { fail SidecarError.Malformed }
+    let groups: u32 = 0
+    for i in 0..sets.len() {
+        let .Some(entry) = sets.at_view(i) else { fail SidecarError.Malformed }
+        let .Some(group) = entry.as_str() else { fail SidecarError.Malformed }
+        for g in 0..GROUP_NAMES.len() { if GROUP_NAMES[g] == group { groups = groups | (1u32 << g.to_u32()) } }
+    }
+    Preset { name, groups, edits: decode_edits(edits)? }
+}
+
+/// Every preset in `folder` that can be read, by name.
+pub fn load_presets(folder: str) -> Vec<Preset> needs { std.sys.Fs } {
+    let out: Vec<Preset> = []
+    let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => return out }
+    for entry in entries {
+        if !entry.name.ends_with(PRESET_SUFFIX) { continue }
+        let found = try { Option.Some(decode_preset(read_file(std.path.join(folder, entry.name))?)?) } catch { _ => Option<Preset>.None }
+        if move found is .Some(p) { out.push(move p) }
+    }
+    out.sort_by { (a: Preset, b: Preset) -> std.Ordering => std.text.cmp(a.name, b.name) }
+    out
+}
+
+pub fn save_preset(folder: str, p: Preset) needs { std.sys.Fs } fails { SidecarError } {
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(preset_path(folder, p.name), std.bytes.of_str(encode_preset(p)))?
+    } catch { std.sys.IoError { .. } => fail SidecarError.Io }
+}
+
+pub fn delete_preset(folder: str, name: str) needs { std.sys.Fs } fails { SidecarError } {
+    std.sys.Fs.remove(preset_path(folder, name)) catch { std.sys.IoError { .. } => fail SidecarError.Io }
+}

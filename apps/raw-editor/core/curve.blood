@@ -1,0 +1,176 @@
+/// The tone curve: a line through a few points that never overshoots them (Fritsch and Carlson's
+/// monotone cubic), applied to each finished colour channel.
+namespace rawcore
+
+/// Straight pieces the GPU draws the curve with, and one more value than pieces.
+pub const CURVE_STEPS: u64 = 64
+priv const POINT_GAP: f32 = 0.02
+
+/// Sorted points a little apart, inside the square. Fewer than two, or the plain diagonal, count as
+/// no curve.
+priv fn clean_curve(count: u32, xs: [f32; 8], ys: [f32; 8]) -> (u32, [f32; 8], [f32; 8]) {
+    let none: [f32; 8] = [0.0; 8]
+    let n = std.num.min(count.to_u64(), CURVE_POINTS)
+    if n < 2 { return (0, none, none) }
+    let x: [f32; 8] = [0.0; 8]
+    let y: [f32; 8] = [0.0; 8]
+    for i in 0..n {
+        let value = limit(xs[i], 0.0, 1.0)
+        let height = limit(ys[i], 0.0, 1.0)
+        let at = i
+        while at > 0 && x[at - 1] > value {
+            x[at] = x[at - 1]
+            y[at] = y[at - 1]
+            at -= 1
+        }
+        x[at] = value
+        y[at] = height
+    }
+    let kept: u64 = 0
+    for i in 0..n {
+        if kept > 0 && x[i] - x[kept - 1] < POINT_GAP * 0.5 { continue }
+        x[kept] = x[i]
+        y[kept] = y[i]
+        kept += 1
+    }
+    for i in kept..CURVE_POINTS {
+        x[i] = 0.0
+        y[i] = 0.0
+    }
+    if kept < 2 { return (0, none, none) }
+    if kept == 2 && x[0] == 0.0 && y[0] == 0.0 && x[1] == 1.0 && y[1] == 1.0 { return (0, none, none) }
+    (kept.to_u32(), x, y)
+}
+
+/// The curve's height at `CURVE_STEPS + 1` even places from 0 to 1.
+pub fn curve_table(e: Edits) -> [f32; 65] {
+    let out: [f32; 65] = [0.0; 65]
+    let n = e.curve_count.to_u64()
+    if n < 2 {
+        for i in 0..CURVE_STEPS + 1 { out[i] = i.to_f32() / CURVE_STEPS.to_f32() }
+        return out
+    }
+    let slope: [f32; 8] = [0.0; 8]
+    let tangent: [f32; 8] = [0.0; 8]
+    for i in 0..n - 1 { slope[i] = (e.curve_y[i + 1] - e.curve_y[i]) / (e.curve_x[i + 1] - e.curve_x[i]) }
+    tangent[0] = slope[0]
+    tangent[n - 1] = slope[n - 2]
+    for i in 1..n - 1 {
+        tangent[i] = if slope[i - 1] * slope[i] <= 0.0 { 0.0 } else { (slope[i - 1] + slope[i]) * 0.5 }
+    }
+    for i in 0..n - 1 {
+        if slope[i] == 0.0 {
+            tangent[i] = 0.0
+            tangent[i + 1] = 0.0
+        } else {
+            let a = tangent[i] / slope[i]
+            let b = tangent[i + 1] / slope[i]
+            let size = a * a + b * b
+            if size > 9.0 {
+                let t = 3.0 / size.sqrt()
+                tangent[i] = t * a * slope[i]
+                tangent[i + 1] = t * b * slope[i]
+            }
+        }
+    }
+    let piece: u64 = 0
+    for i in 0..CURVE_STEPS + 1 {
+        let x = i.to_f32() / CURVE_STEPS.to_f32()
+        out[i] = if x <= e.curve_x[0] { e.curve_y[0] } else if x >= e.curve_x[n - 1] { e.curve_y[n - 1] } else {
+            while x > e.curve_x[piece + 1] { piece += 1 }
+            let h = e.curve_x[piece + 1] - e.curve_x[piece]
+            let t = (x - e.curve_x[piece]) / h
+            let t2 = t * t
+            let t3 = t2 * t
+            let y = (2.0 * t3 - 3.0 * t2 + 1.0) * e.curve_y[piece] + (t3 - 2.0 * t2 + t) * h * tangent[piece]
+                + (3.0 * t2 - 2.0 * t3) * e.curve_y[piece + 1] + (t3 - t2) * h * tangent[piece + 1]
+            std.f32.clamp(y, 0.0, 1.0)
+        }
+    }
+    out
+}
+
+/// The curve between two entries of its table.
+pub fn curve_at(table: [f32; 65], x: f32) -> f32 {
+    let at = std.f32.clamp(x, 0.0, 1.0) * CURVE_STEPS.to_f32()
+    let i = std.num.min(at.to_u64(), CURVE_STEPS - 1)
+    table[i] + (table[i + 1] - table[i]) * (at - i.to_f32())
+}
+
+/// `e` with at least the two corner points, ready to be dragged.
+priv fn with_corners(e: Edits) -> Edits {
+    if e.curve_count >= 2 { return e }
+    let out = e
+    out.curve_count = 2
+    out.curve_x = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    out.curve_y = out.curve_x
+    out
+}
+
+/// What a press at (`x`, `y`) takes hold of: a point within `reach`, or a new point on the curve
+/// there. Returns the edits and the point, or none when the curve is full.
+pub fn curve_press(e: Edits, x: f32, y: f32, reach: f32) -> Option<(Edits, u32)> {
+    let out = with_corners(e)
+    let n = out.curve_count.to_u64()
+    let best = reach * reach
+    let found: Option<u32> = .None
+    for i in 0..n {
+        let dx = out.curve_x[i] - x
+        let dy = out.curve_y[i] - y
+        if dx * dx + dy * dy <= best {
+            best = dx * dx + dy * dy
+            found = .Some(i.to_u32())
+        }
+    }
+    if found is .Some(i) { return .Some((out, i)) }
+    if n == CURVE_POINTS || !(x > 0.0) || !(x < 1.0) { return .None }
+    let at: u64 = 0
+    while at < n && out.curve_x[at] < x { at += 1 }
+    if at > 0 && x - out.curve_x[at - 1] < POINT_GAP { return .None }
+    if at < n && out.curve_x[at] - x < POINT_GAP { return .None }
+    let height = curve_at(curve_table(e), x)
+    for k in 0..n - at {
+        let i = n - k
+        out.curve_x[i] = out.curve_x[i - 1]
+        out.curve_y[i] = out.curve_y[i - 1]
+    }
+    out.curve_x[at] = x
+    out.curve_y[at] = height
+    out.curve_count = (n + 1).to_u32()
+    .Some((out, at.to_u32()))
+}
+
+/// Moves point `i`, which stays between its neighbours.
+pub fn curve_move(e: Edits, i: u32, x: f32, y: f32) -> Edits {
+    let at = i.to_u64()
+    let n = e.curve_count.to_u64()
+    if at >= n { return e }
+    let lo = if at == 0 { 0.0 } else { e.curve_x[at - 1] + POINT_GAP }
+    let hi = if at + 1 == n { 1.0 } else { e.curve_x[at + 1] - POINT_GAP }
+    let out = e
+    if lo <= hi { out.curve_x[at] = limit(x, lo, hi) }
+    out.curve_y[at] = limit(y, 0.0, 1.0)
+    out
+}
+
+/// Takes point `i` away. The two ends go back to their corners instead.
+pub fn curve_remove(e: Edits, i: u32) -> Edits {
+    let at = i.to_u64()
+    let n = e.curve_count.to_u64()
+    if at >= n { return e }
+    let out = e
+    if at == 0 {
+        out.curve_x[0] = 0.0
+        out.curve_y[0] = 0.0
+    } else if at + 1 == n {
+        out.curve_x[at] = 1.0
+        out.curve_y[at] = 1.0
+    } else {
+        for k in at..n - 1 {
+            out.curve_x[k] = out.curve_x[k + 1]
+            out.curve_y[k] = out.curve_y[k + 1]
+        }
+        out.curve_count = (n - 1).to_u32()
+    }
+    clamp_edits(out)
+}
