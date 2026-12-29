@@ -45,6 +45,24 @@ struct Shelves: Codable {
 
 final class Store {
     let root: URL
+    static func libraryRoot(in support: URL) throws -> URL {
+        let fm = FileManager.default
+        let target = support.appendingPathComponent("com.seatedro.shiori", isDirectory: true)
+        let legacy = support.appendingPathComponent(["ro", "seated", "shiori"].joined(separator: "."))
+        let names = try fm.contentsOfDirectory(atPath: support.path)
+        guard !names.contains(target.lastPathComponent), names.contains(legacy.lastPathComponent) else { return target }
+
+        let staging = support.appendingPathComponent(".shiori-\(UUID())")
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: staging) }
+        let entries = try fm.contentsOfDirectory(atPath: legacy.path)
+        for name in ["Books", "shelves.json", "settings.json", "Sync Recovery", "Diagnostics"] where entries.contains(name) {
+            try fm.copyItem(at: legacy.appendingPathComponent(name), to: staging.appendingPathComponent(name))
+        }
+        try fm.moveItem(at: staging, to: target)
+        return target
+    }
+
     private var books: URL { root.appendingPathComponent("Books") }
     private var file: URL { root.appendingPathComponent("shelves.json") }
     private let fm = FileManager.default

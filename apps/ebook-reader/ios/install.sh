@@ -19,4 +19,4 @@ print(found[0]["identifier"] if found else "")' "$list")
 fi
 [ -n "$device" ] || { echo "Built $app, but this Mac knows no iPhone." >&2; exit 1; }
 xcrun devicectl device install app --device "$device" "$app"
-xcrun devicectl device process launch --device "$device" ro.seated.shiori || echo "Installed. Unlock the iPhone and open Shiori."
+xcrun devicectl device process launch --device "$device" com.seatedro.shiori || echo "Installed. Unlock the iPhone and open Shiori."

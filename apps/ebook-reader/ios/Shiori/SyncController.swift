@@ -5,7 +5,7 @@ import Observation
 
 @Observable
 final class SyncController {
-    static let container = "iCloud.ro.seated.shiori"
+    static let container = "iCloud.com.seatedro.shiori"
     typealias Identity = NSCoding & NSCopying & NSObjectProtocol
 
     private struct Link: Codable {
@@ -33,6 +33,9 @@ final class SyncController {
     private(set) var running = false
     private(set) var status = "Only on this device"
     private(set) var failed = false
+    private(set) var testing = false
+    private(set) var testStatus = ""
+    private var testCode: String?
     static let explanation = "Merge your books, reading position, notes, shelves and reading settings across devices using the same Apple Account. Downloads stay on this device when sync is off."
 
     init(root: URL, identity: @escaping () -> Identity? = { FileManager.default.ubiquityIdentityToken },
@@ -59,6 +62,69 @@ final class SyncController {
     private func problem(_ error: Error) {
         failed = true
         status = error.localizedDescription
+    }
+
+    func testDelivery(finished: @escaping () -> Void = {}) {
+        guard !enabled, !running, !testing else { return }
+        testing = true
+        testStatus = "Checking iCloud…"
+        let code = testCode ?? String(Int.random(in: 100000...999999))
+        testCode = code
+        let identity = identity, containerURL = containerURL
+        DispatchQueue.global(qos: .utility).async {
+            let result = Result { () throws -> String in
+                guard let account = identity(), let container = containerURL() else { throw SyncError.unavailable }
+                #if os(iOS)
+                let phone = true
+                #else
+                let phone = false
+                #endif
+                let other = try Self.exchange(code: code, phone: phone, in: container) {
+                    guard account.isEqual(identity()) else { throw SyncError.account }
+                }
+                return "This device: \(code)\nOther device: \(other ?? "Waiting…")\nCompare both codes on both devices."
+            }
+            DispatchQueue.main.async {
+                self.testing = false
+                do { self.testStatus = try result.get() }
+                catch { self.testStatus = error.localizedDescription }
+                finished()
+            }
+        }
+    }
+
+    static func exchange(code: String, phone: Bool, in container: URL, check: () throws -> Void) throws -> String? {
+        let folder = container.appendingPathComponent("DeliveryTest-v1", isDirectory: true)
+        var failure: NSError?
+        var outcome: Result<String?, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: folder, options: .forMerging, error: &failure) { directory in
+            outcome = Result {
+                try check()
+                let fm = FileManager.default
+                try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+                let local = directory.appendingPathComponent(phone ? "phone.txt" : "mac.txt")
+                let remote = directory.appendingPathComponent(phone ? "mac.txt" : "phone.txt")
+                try Data(code.utf8).write(to: local, options: .atomic)
+                guard fm.fileExists(atPath: remote.path) else { return nil }
+                let info = try remote.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey,
+                                                                .ubiquitousItemHasUnresolvedConflictsKey, .isRegularFileKey])
+                guard info.ubiquitousItemHasUnresolvedConflicts != true else { throw SyncError.unsafe }
+                if info.isUbiquitousItem == true && info.ubiquitousItemDownloadingStatus != .current {
+                    try fm.startDownloadingUbiquitousItem(at: remote)
+                    return nil
+                }
+                guard info.isRegularFile == true else { throw SyncError.unsafe }
+                let file = try FileHandle(forReadingFrom: remote)
+                defer { try? file.close() }
+                guard let bytes = try file.read(upToCount: 7), bytes.count == 6,
+                      bytes.allSatisfy({ (48...57).contains($0) }) else { throw SyncError.unsafe }
+                try check()
+                return String(decoding: bytes, as: UTF8.self)
+            }
+        }
+        if let failure { throw failure }
+        guard let outcome else { throw SyncError.access }
+        return try outcome.get()
     }
 
     func disconnect() {
@@ -91,7 +157,7 @@ final class SyncController {
     }
 
     func run(enable: Bool = false, defaults: Data, canApply: @escaping () -> Bool, reload: @escaping () -> Void, finished: @escaping () -> Void = {}) {
-        guard !running, enabled || enable else { return }
+        guard !running, !testing, enabled || enable else { return }
         running = true
         failed = false
         status = "Syncing…"

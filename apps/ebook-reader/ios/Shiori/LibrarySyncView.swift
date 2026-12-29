@@ -17,6 +17,14 @@ struct SyncSheet: View {
                 } footer: {
                     Text(SyncController.explanation)
                 }
+                if !controller.enabled && !controller.running {
+                    Section {
+                        Button("Test iCloud with Random Code") { controller.testDelivery() }
+                        if !controller.testStatus.isEmpty { Text(controller.testStatus) }
+                    } footer: {
+                        Text("Sends only a six-digit test code. Your library stays on this device.")
+                    }
+                }
                 if controller.enabled || controller.failed || controller.running {
                     Section {
                         Label(controller.status, systemImage: controller.failed ? "exclamationmark.icloud" : "icloud")
@@ -27,7 +35,7 @@ struct SyncSheet: View {
                     }
                 }
             }
-            .disabled(controller.running)
+            .disabled(controller.running || controller.testing)
             .scrollContentBackground(.hidden)
             .background(Color("Shelf"))
             .navigationTitle("Library Sync")

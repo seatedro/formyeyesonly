@@ -13,8 +13,8 @@ team = "VK43APAFJG"
 caps = plistlib.loads((root / "apple/Shiori.entitlements").read_bytes())
 assert caps == {
     "com.apple.developer.icloud-services": ["CloudDocuments"],
-    "com.apple.developer.icloud-container-identifiers": ["iCloud.ro.seated.shiori"],
-    "com.apple.developer.ubiquity-container-identifiers": ["iCloud.ro.seated.shiori"],
+    "com.apple.developer.icloud-container-identifiers": ["iCloud.com.seatedro.shiori"],
+    "com.apple.developer.ubiquity-container-identifiers": ["iCloud.com.seatedro.shiori"],
 }
 
 
@@ -36,7 +36,7 @@ def run(platform, profile, ok=True, signed=None):
 
 for platform in ["ios", "mac"]:
     app = "application-identifier" if platform == "ios" else "com.apple.application-identifier"
-    grants = {**caps, app: "PREFIX.ro.seated.shiori", "com.apple.developer.team-identifier": team}
+    grants = {**caps, app: "PREFIX.com.seatedro.shiori", "com.apple.developer.team-identifier": team}
     profile = {
         "UUID": "fixture", "TeamIdentifier": [team], "ApplicationIdentifierPrefix": ["PREFIX"],
         "DeveloperCertificates": [b"synthetic"], "ProvisionedDevices": ["device"],
@@ -46,6 +46,12 @@ for platform in ["ios", "mac"]:
     assert run(platform, profile) == grants
     run(platform, profile, signed=grants)
     run(platform, profile, ok=False, signed=caps)
+    run(platform, profile, ok=False, signed={**grants, "aps-environment": "development"})
+    run(platform, profile, ok=False, signed={**grants, "com.apple.developer.icloud-services": ["CloudDocuments", "CloudKit"]})
+    legacy = {k: v for k, v in profile["Entitlements"].items() if k not in caps}
+    legacy["com.apple.developer.ubiquity-container-identifiers"] = ["PREFIX.*"]
+    legacy["com.apple.developer.ubiquity-kvstore-identifier"] = "PREFIX.*"
+    run(platform, {**profile, "Entitlements": legacy}, ok=False)
     run(platform, {**profile, "TeamIdentifier": ["another"]}, ok=False)
     run(platform, {**profile, "ExpirationDate": datetime.datetime(2000, 1, 1)}, ok=False)
     if platform == "mac":
