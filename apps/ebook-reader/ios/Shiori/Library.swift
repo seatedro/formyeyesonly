@@ -24,7 +24,7 @@ struct LibraryItem: Codable, Identifiable, Hashable {
 
     /// Without a subtitle, which many files put into the title.
     var shortTitle: String {
-        if let shown { return shown.title }
+        let title = shown?.title ?? self.title
         for mark in [" / ", "; ", ": ", " (", " — "] {
             if let cut = title.range(of: mark), title.distance(from: title.startIndex, to: cut.lowerBound) >= 4 { return String(title[..<cut.lowerBound]) }
         }
@@ -45,6 +45,7 @@ struct LibraryItem: Codable, Identifiable, Hashable {
     fileprivate var ownCover: URL { folder.appending(path: "cover.jpg") }
     fileprivate var foundCover: URL { folder.appending(path: "cover-found.jpg") }
     var marks: URL { folder.appending(path: "marks.json") }
+    fileprivate var lookup: URL { folder.appending(path: "lookup.json") }
     fileprivate var record: URL { folder.appending(path: "item.json") }
 }
 
@@ -126,32 +127,60 @@ final class Library {
         network.start(queue: .global(qos: .utility))
     }
 
+    /// How each book was last looked up, once something has asked for it.
+    private(set) var lookups: [String: Lookup] = [:]
+    /// Books that the reader wants looked up again.
+    private(set) var wanted: [String] = []
+
+    func lookup(of item: LibraryItem) -> Lookup? {
+        lookups[item.id] ?? (try? Data(contentsOf: item.lookup)).flatMap { try? LookupReport.decoder.decode(Lookup.self, from: $0) }
+    }
+
+    func lookAgain(_ item: LibraryItem) {
+        guard !wanted.contains(item.id) else { return }
+        wanted.append(item.id)
+        Task { await findDetails() }
+    }
+
     func findDetails() async {
         guard !looking else { return }
         looking = true
         defer { looking = false }
-        var failed = Set<String>()
-        while failed.count < 3, let item = items.first(where: { $0.checked == nil && !failed.contains($0.id) }) {
+        // Books that found nothing before the app kept reasons, or whose last try didn't get through, are asked about once more.
+        let unexplained = Set(items.filter { $0.checked != nil && $0.found == nil && lookup(of: $0)?.outcome.passing != false }.map(\.id))
+        var done = Set<String>(), failures = 0
+        while let item = items.first(where: { wanted.contains($0.id) })
+            ?? (failures < 3 ? items.first { ($0.checked == nil || unexplained.contains($0.id)) && !done.contains($0.id) } : nil) {
+            done.insert(item.id)
             let own = await Task.detached(priority: .utility) { Library.ownDetails(item) }.value
-            do {
-                let match = try await OpenLibrary.look(title: item.title, author: item.author, isbn: own.isbn, language: own.language)
-                var details = match?.details
-                if let number = match?.cover, let data = try? await OpenLibrary.cover(number) {
-                    details?.cover = await Task.detached(priority: .utility) { Library.keepCover(data, for: item) }.value
-                }
-                // Only now is anything about the book changed.
-                withAnimation(.smooth) {
-                    update(item.id) {
-                        $0.found = details
-                        $0.checked = .now
-                        if $0.ownSeries == nil { ($0.ownSeries, $0.ownNumber) = (own.series, own.number) }
-                    }
-                }
-            } catch {
+            var (match, lookup) = await OpenLibrary.look(title: item.title, author: item.author, isbn: own.isbn, language: own.language, code: self.lookup(of: item)?.code ?? Lookup.newCode())
+            if let number = match?.cover {
+                if let data = try? await OpenLibrary.cover(number) {
+                    match?.details.cover = await Task.detached(priority: .utility) { Library.keepCover(data, for: item) }.value
+                    lookup.cover = match?.details.cover == true ? "used" : "not better"
+                } else { lookup.cover = "failed" }
+            }
+            withAnimation(.smooth) {
+                wanted.removeAll { $0 == item.id }
+                // It may have been removed meanwhile.
+                guard items.contains(where: { $0.id == item.id }) else { return }
+                explain(lookup, item)
                 // No connection, or the site is busy: the book stays as it is and is asked about another time.
-                failed.insert(item.id)
+                if lookup.outcome.passing { failures += 1; return }
+                update(item.id) {
+                    if let match { $0.found = match.details }
+                    $0.checked = .now
+                    if $0.ownSeries == nil { ($0.ownSeries, $0.ownNumber) = (own.series, own.number) }
+                }
             }
         }
+        wanted = []
+    }
+
+    private func explain(_ lookup: Lookup, _ item: LibraryItem) {
+        lookups[item.id] = lookup
+        try? LookupReport.encoder.encode(lookup).write(to: item.lookup, options: .atomic)
+        LookupReport.keep(lookup)
     }
 
     nonisolated private static func series(of info: BookInfo) -> (String?, Double?) {
@@ -179,6 +208,8 @@ final class Library {
     }
 
     func remove(_ item: LibraryItem) {
+        if let lookup = lookup(of: item) { LookupReport.forget(lookup.code) }
+        lookups[item.id] = nil
         try? FileManager.default.removeItem(at: item.folder)
         withAnimation(.snappy) { items.removeAll { $0.id == item.id } }
     }

@@ -3,6 +3,14 @@ import UniformTypeIdentifiers
 
 struct LibraryView: View {
     @Environment(Library.self) private var library
+    @Environment(Bookshelves.self) private var shelves
+    /// The shelf that is shown, or "" for every book.
+    @AppStorage("shelf") private var chosen = ""
+    @State private var naming: Naming?
+    @State private var name = ""
+    @State private var picking: Bookshelf?
+    @State private var arranging = false
+    @State private var deleting: Bookshelf?
     @State private var choosing = false
     @State private var reading: LibraryItem?
     @State private var removing: LibraryItem?
@@ -11,6 +19,7 @@ struct LibraryView: View {
 
     var body: some View {
         @Bindable var library = library
+        let shelf = shelves.shown.first { $0.id == chosen }
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
@@ -20,19 +29,32 @@ struct LibraryView: View {
                         .contextMenu { menu(current) }
                         .padding(.top, 20)
                 }
+                if !library.items.isEmpty {
+                    ShelfBar(chosen: Binding { shelf?.id ?? "" } set: { chosen = $0 }) { name = ""; naming = .new([]) }
+                        .padding(.horizontal, -26).padding(.top, 44)
+                }
+                if let shelf { heading(shelf) }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 220), spacing: 26, alignment: .top)], alignment: .leading, spacing: 34) {
-                    ForEach(Shelf.arranged(library.items)) { thing in
+                    ForEach(shelf.map { Shelf.arranged(books(on: $0), without: nil) } ?? Shelf.arranged(library.items, without: library.items.first?.id)) { thing in
                         switch thing {
                         case .book(let item):
                             Button { reading = item } label: { ShelfBook(item: item) }
                                 .buttonStyle(Pressed())
                                 .contextMenu { menu(item) }
                         case .series(let series):
-                            Button { opened = series } label: { SeriesStack(series: series) }.buttonStyle(Pressed())
+                            Button { opened = series } label: { SeriesStack(series: series) }
+                                .buttonStyle(Pressed())
+                                .contextMenu {
+                                    Menu("Details", systemImage: "info.circle") {
+                                        ForEach(series.books) { book in Button(book.numberedTitle) { detailing = book } }
+                                    }
+                                    shelfMenu(series.books.map(\.id))
+                                }
                         }
                     }
                 }
-                .padding(.top, 52)
+                .padding(.top, shelf == nil ? 28 : 12)
+                if let shelf, books(on: shelf).isEmpty { bare(shelf) }
             }
             .padding(.horizontal, 26)
             .padding(.bottom, 56)
@@ -45,6 +67,16 @@ struct LibraryView: View {
             if case .success(let urls) = result { Task { await library.add(urls) } }
         }
         .fullScreenCover(item: $reading) { ReaderView(item: $0) }
+        .sheet(item: $picking) { ShelfPicker(id: $0.id) }
+        .sheet(isPresented: $arranging) { ShelvesEditor() }
+        .alert(naming?.title ?? "", isPresented: Binding { naming != nil } set: { if !$0 { naming = nil } }, presenting: naming) { naming in
+            TextField("Name", text: $name)
+            Button("Cancel", role: .cancel) {}
+            Button(naming.action) { finish(naming) }
+        }
+        .confirmationDialog("Delete this shelf?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } }, titleVisibility: .visible, presenting: deleting) { shelf in
+            Button("Delete Shelf", role: .destructive) { withAnimation(.smooth) { chosen = ""; shelves.delete(shelf.id) } }
+        } message: { Text("The books on “\($0.name)” stay in your library.") }
         .sheet(item: $detailing) { DetailsView(id: $0.id) }
         .sheet(item: $opened) { series in
             SeriesView(name: series.name) { item in
@@ -54,7 +86,10 @@ struct LibraryView: View {
             }
         }
         .confirmationDialog("Remove this book?", isPresented: Binding { removing != nil } set: { if !$0 { removing = nil } }, titleVisibility: .visible, presenting: removing) { item in
-            Button("Remove Book", role: .destructive) { library.remove(item) }
+            Button("Remove Book", role: .destructive) {
+                library.remove(item)
+                shelves.forget(item.id)
+            }
         } message: { Text("“\($0.title)”, your place and your highlights will be deleted from this iPhone.") }
         .alert("Couldn’t Add Book", isPresented: Binding { library.problem != nil } set: { if !$0 { library.problem = nil } }) {} message: { Text(library.problem ?? "") }
     }
@@ -85,8 +120,63 @@ struct LibraryView: View {
         .padding(40)
     }
 
+    // Shelves
+
+    private enum Naming {
+        /// With the books to put on it.
+        case new([String])
+        case old(String)
+
+        var title: String { if case .new = self { "New Shelf" } else { "Rename Shelf" } }
+        var action: String { if case .new = self { "Create" } else { "Rename" } }
+    }
+
+    private func finish(_ naming: Naming) {
+        switch naming {
+        case .new(let books):
+            // A shelf made for a book already has something on it, so the reader stays where they are.
+            if let id = shelves.add(name, books: books), books.isEmpty { withAnimation(.smooth) { chosen = id } }
+        case .old(let id): shelves.rename(id, to: name)
+        }
+    }
+
+    private func books(on shelf: Bookshelf) -> [LibraryItem] {
+        let on = Set(shelf.books)
+        return library.items.filter { on.contains($0.id) }
+    }
+
+    private func heading(_ shelf: Bookshelf) -> some View {
+        let count = books(on: shelf).count
+        return HStack {
+            Text(count == 1 ? "1 book" : "\(count) books").font(.footnote).foregroundStyle(.secondary)
+            Spacer()
+            Menu {
+                Button("Choose Books", systemImage: "checklist") { picking = shelf }
+                Button("Rename Shelf", systemImage: "pencil") { name = shelf.name; naming = .old(shelf.id) }
+                Button("Edit All Shelves", systemImage: "arrow.up.arrow.down") { arranging = true }
+                Button("Delete Shelf", systemImage: "trash", role: .destructive) { deleting = shelf }
+            } label: {
+                Image(systemName: "ellipsis").font(.system(size: 17, weight: .medium)).frame(width: 44, height: 44).contentShape(.rect)
+            }
+            .accessibilityLabel("Change this shelf")
+        }
+        .padding(.top, 10)
+        .padding(.trailing, -12)
+    }
+
+    private func bare(_ shelf: Bookshelf) -> some View {
+        VStack(spacing: 18) {
+            Text("Nothing on this shelf yet").font(.system(.title3, design: .serif, weight: .medium))
+            Button { picking = shelf } label: { Text("Choose Books").font(.subheadline.weight(.semibold)).padding(.horizontal, 22).frame(minHeight: 44).background(.primary.opacity(0.08), in: .capsule) }.buttonStyle(Pressed())
+        }
+        .frame(maxWidth: .infinity).padding(.top, 20)
+    }
+
+    private func shelfMenu(_ books: [String]) -> some View { ShelfMenu(books: books) { name = ""; naming = .new(books) } }
+
     @ViewBuilder private func menu(_ item: LibraryItem) -> some View {
         Button("Details", systemImage: "info.circle") { detailing = item }
+        shelfMenu([item.id])
         Button("Remove", systemImage: "trash", role: .destructive) { removing = item }
     }
 }
