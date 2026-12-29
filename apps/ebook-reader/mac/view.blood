@@ -157,9 +157,11 @@ pub fn screen(app: Desk, cx: quark.app.ViewContext) -> quark.ui.AnyElement<Msg> 
     let base = if app.data.reading { reading(app, t) } else { library(app, t) }
     let root = col().w_full().h_full().stack().bg(t.colors.background).text_color(t.colors.text).child(move base)
     if app.notice != "" {
-        root = root.child(row().at(24.0, app.height - 62.0).rounded(16.0).px(18.0).h(40.0)
-            .bg(t.colors.text).text_color(t.colors.background).on_click(.Do("dismiss", ""))
-            .child(quark.ui.text(app.notice.clone()).fit(app.width - 96.0)))
+        // Above the footer, so that it never hides the page controls.
+        root = root.child(row().at(0.0, app.height - FOOT - 52.0).w(app.width).justify_center()
+            .child(row().rounded(20.0).px(18.0).h(40.0).id("dismiss").semantic_role(.Button).accessibility_label(app.notice.clone())
+                .bg(t.colors.text).text_color(t.colors.background).on_click(.Do("dismiss", ""))
+                .child(quark.ui.text(app.notice.clone()).fit(app.width - 96.0))))
     }
     .Div(move root)
 }

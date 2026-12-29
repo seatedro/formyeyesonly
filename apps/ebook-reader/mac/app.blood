@@ -155,7 +155,7 @@ priv fn Desk.point(mut app: Desk, e: quark.ui.PointerEvent, mut cx: quark.app.Ui
             if !(button is .Left) { return }
             app.held = true
             app.click = clicks == 1
-            app.send("down", "", if clicks >= 3 { "2" } else if clicks == 2 { "1" } else { "0" }, e.x, e.y)
+            app.send("press", "", if clicks >= 3 { "2" } else if clicks == 2 { "1" } else { "0" }, e.x, e.y)
         }
         .Move => if app.held { app.click = false; app.send("drag", "", "", e.x, e.y) }
         .Up { .. } => {

@@ -72,7 +72,7 @@ priv fn side(app: Desk, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
     if app.panel == "Search" {
         panel = panel.child(quark.ui.text_input("search", "Find in book", app.query.clone()))
         let count = app.data.lines.len()
-        if app.query != "" { panel = panel.child(quiet(if app.data.searching { "Searching…" } else { "$count results" }, 250.0, t)) }
+        if app.query != "" { panel = panel.child(quiet(if app.data.searching { "Searching…" } else if count == 1 { "1 result" } else if count >= 1000 { "First $count results" } else { "$count results" }, 250.0, t)) }
     }
     if app.panel == "Notes" && app.data.lines.len() == 0 {
         panel = panel.child(quark.ui.text("Select text to highlight it or add a note. Bookmarks also appear here.").color(t.colors.text_muted))
@@ -111,15 +111,20 @@ priv fn footer(app: Desk, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
         .child(quiet(app.data.page, 130.0, t)).child(icon("chevron.right", "Next page", "next", "", t))
 }
 
+priv fn tab(app: Desk, symbol: str, panel: str, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
+    let on = app.panel == panel
+    icon(symbol, panel, "panel", panel, t).selected(on).bg(t.colors.text.with_opacity(if on { 0.12 } else { 0.0 }))
+}
+
 pub fn reading(app: Desk, t: quark.ui.Theme) -> quark.ui.Div<Msg> {
     let left = row().w(170.0).gap(4.0)
         .child(icon("books.vertical", "Library", "library", "", t))
-        .child(icon("list.bullet", "Contents", "panel", "Contents", t))
-        .child(icon("magnifyingglass", "Search", "panel", "Search", t))
+        .child(tab(app, "list.bullet", "Contents", t))
+        .child(tab(app, "magnifyingglass", "Search", t))
     if app.data.back { left = left.child(icon("arrow.uturn.backward", "Back", "back", "", t)) }
     let right = row().w(236.0).gap(4.0).justify_end()
         .child(icon(if app.data.bookmarked { "bookmark.fill" } else { "bookmark" }, "Bookmark", "bookmark", "", t))
-        .child(icon("note.text", "Notes", "panel", "Notes", t))
+        .child(tab(app, "note.text", "Notes", t))
         .child(button("Aa", "panel", "Appearance", app.panel == "Appearance", t))
         .child(icon("arrow.up.left.and.arrow.down.right", "Full screen", "fullscreen", "", t))
     let bar = row().w_full().h(BAR).pad(TRAFFIC, 0.0, 18.0, 0.0).child(move left)

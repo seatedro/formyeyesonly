@@ -164,10 +164,15 @@ final class Canvas {
             }
             string.draw(with: box, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         }
-        let size = (title.count > 40 ? 9.5 : 13) * unit
-        let plain = NSFont.systemFont(ofSize: size, weight: .medium)
-        let serif = plain.fontDescriptor.withDesign(.serif).flatMap { NSFont(descriptor: $0, size: size) } ?? plain
         let inside = CGRect(x: rect.minX + 13 * unit, y: rect.minY + 14 * unit, width: rect.width - 33 * unit, height: rect.height - 26 * unit)
+        func face(_ size: CGFloat) -> NSFont {
+            let plain = NSFont.systemFont(ofSize: size, weight: .medium)
+            return plain.fontDescriptor.withDesign(.serif).flatMap { NSFont(descriptor: $0, size: size) } ?? plain
+        }
+        // Smaller when needed, so that no word is broken across lines.
+        let size = (title.count > 40 ? 9.5 : 13) * unit
+        let longest = title.split(whereSeparator: \.isWhitespace).map { NSAttributedString(string: String($0), attributes: [.font: face(size)]).size().width }.max() ?? 0
+        let serif = face(size * min(1, max(0.55, inside.width * 0.98 / max(longest, 1))))
         write(title, serif, 1, CGRect(x: inside.minX, y: inside.minY, width: inside.width, height: inside.height * 0.72))
         write(book.byline, .systemFont(ofSize: 6.5 * unit, weight: .medium), 0.75,
               CGRect(x: inside.minX, y: inside.maxY - 20 * unit, width: inside.width, height: 20 * unit), atBottom: true)

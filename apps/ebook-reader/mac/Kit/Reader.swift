@@ -14,8 +14,16 @@ struct Passage: Decodable {
     var match: String?
     var after: String?
 
+    /// The last few whole words before a match, so that a narrow list still shows the match itself.
+    private var lead: String {
+        let all = before ?? ""
+        let near = all.suffix(16)
+        guard near.count < all.count, let space = near.firstIndex(where: \.isWhitespace) else { return String(near) }
+        return "…" + near[near.index(after: space)...]
+    }
+
     func line(_ index: Int) -> Line {
-        let label = text ?? (match == nil ? title : (before ?? "") + (match ?? "") + (after ?? ""))
+        let label = text ?? (match == nil ? title : lead + (match ?? "") + (after ?? ""))
         let caption = note?.isEmpty == false ? (note ?? "") : start == nil ? "" : title
         let indent = String(repeating: "  ", count: min(5, max(0, depth ?? 0)))
         return Line(id: id ?? "\(index)", title: indent + label, subtitle: caption, kind: kind ?? "")
@@ -119,7 +127,7 @@ final class Reader {
                 book_reader_go(r, UInt64(p.section), start)
                 if let end = p.end, p.match != nil { book_reader_select(r, UInt64(p.section), start, end) }
             } else { book_reader_go_entry(r, UInt64(i)) }
-        case "down": book_reader_select_at(r, req.x, req.y, Int32(req.value) ?? 0)
+        case "press": book_reader_select_at(r, req.x, req.y, Int32(req.value) ?? 0)
         case "drag": book_reader_select_to(r, req.x, req.y)
         case "click":
             var box = book_Box()

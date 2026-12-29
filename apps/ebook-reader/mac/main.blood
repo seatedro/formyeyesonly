@@ -58,6 +58,10 @@ pub fn main() -> u8 {
                 o.act(.Do("settle", ""))
                 o.work { mut app => work(mut app) }
                 if !o.picture(std.path.join(to, "${shot.0}.png")) { return 7 }
+                // A picture can be drawn of a broken reader, so what it should show is checked too.
+                if o.adapter.app.notice != "" { return 8 }
+                if shot.0 == "selection" && !o.adapter.app.data.selection { return 9 }
+                if shot.0 == "notes" && o.adapter.app.data.lines.len() == 0 { return 10 }
             }
             o.act(.Do("quit", ""))
             o.work { mut app => work(mut app) }

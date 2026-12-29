@@ -93,7 +93,19 @@ test "a fast drag asks for one page, and a slider reached with Tab keeps its arr
     h.input(.Down { x: r.x + 100.0, y: r.y + 100.0 })
     for i in 1u64..=9 { h.input(.Move { x: r.x + 100.0 + i.to_f32() * 10.0, y: r.y + 100.0 }) }
     let jobs = h.adapter.app.jobs
-    assert jobs.len() == 2 && jobs[0].action == "down" && jobs[1].action == "drag" && jobs[1].x == 190.0
+    assert jobs.len() == 2 && jobs[0].action == "press" && jobs[1].action == "drag" && jobs[1].x == 190.0
     assert shiori.shortcut(h.adapter.app, .Right, ui.Mods {}, .Control) is .None
     assert shiori.shortcut(h.adapter.app, .Right, ui.Mods {}, .Window) is .Some(_)
+}
+
+test "a notice stays inside the window, clear of the footer and of the page around it" {
+    let h = window(840.0, 600.0)
+    h.act(.Received(shiori.Snapshot { reading: true, title: "Whale", page: "1 of 48", notice: "Something went wrong with this book." }))
+    let .Some(r) = h.bounds("dismiss") else { assert false; return }
+    assert r.x > 0.0 && r.x + r.w < 840.0 && r.y + r.h <= 600.0 - shiori.FOOT
+    let n = h.adapter.app.jobs.len()
+    h.input(.Down { x: 20.0, y: r.y + 20.0 })
+    assert h.adapter.app.jobs.len() == n + 1 && h.adapter.app.jobs[n].action == "press"
+    assert h.click_node("dismiss")
+    assert h.adapter.app.notice == ""
 }
